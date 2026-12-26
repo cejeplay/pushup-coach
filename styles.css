@@ -1777,6 +1777,39 @@ textarea:focus {
   pointer-events: none;
 }
 
+/* Floating start / stop button, replaces the dock inside an exercise */
+#fab {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 20;
+  width: min(420px, calc(100vw - 32px));
+  padding: 16px 20px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: var(--verm);
+  color: #FFFFFF;
+  font-size: 17px;
+  font-weight: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  box-shadow: var(--shadow-hard), 0 14px 32px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+#fab[hidden] { display: none; }
+#fab:active { transform: translateX(-50%) scale(0.98); }
+#fab .btn-sub { font-size: 11px; font-weight: 800; opacity: 0.85; }
+#fab.stop {
+  background: var(--surface-solid);
+  color: var(--verm);
+  border-color: var(--verm);
+  padding: 13px 20px;
+  font-size: 15px;
+}
+
 /* ---------- Toast & Custom Modal ---------- */
 .toast-host {
   position: fixed;
