@@ -165,6 +165,9 @@ function deriveProgressionState(allSessions, allOverrides = [], exercise = 'push
       badDayStrikes = 0;
       started = true;
       sessionsSinceCalib = 0;
+      if (points.length === 0) {
+        points.push({ at: ev.at, baseline, ladderStep });
+      }
       continue;
     }
     const sets = ev.session.sets || [];
@@ -177,14 +180,17 @@ function deriveProgressionState(allSessions, allOverrides = [], exercise = 'push
     }
     sessionsSinceCalib++;
 
-    const isLightDay = f.target < baseline || Boolean(ev.session.lightMode);
+    // Only explicit lightMode or true recovery/layoff discounts (<=85% of baseline) pause progression.
+    // Mild timing adjustments (~90% at 36-47h) still allow 'easy' to progress so users aren't stuck!
+    const isTrueLightDay = Boolean(ev.session.lightMode) || f.target <= Math.floor(baseline * 0.85);
+    const isSlightlyReduced = !isTrueLightDay && f.target < baseline;
     const laterFailures = sets.slice(1).filter(s => s.done < s.target).length;
     const allSetsEasy = sets.length >= 3 && sets.every(s => s.done >= s.target && s.feedback === 'easy');
     const firstFailed = f.done < f.target;
     const struggled = firstFailed || f.feedback === 'hard' || laterFailures >= 2;
 
     if (struggled) {
-      if (isLightDay) {
+      if (isTrueLightDay) {
         // Explicit light / poor-sleep recovery day: zero baseline penalty!
       } else if (badDayStrikes === 0) {
         // BAD-DAY OUTLIER SHIELD (Strike 1): Protect hard-earned baseline!
@@ -196,8 +202,8 @@ function deriveProgressionState(allSessions, allOverrides = [], exercise = 'push
         ladderStep = 0;
         badDayStrikes = 0;
       }
-    } else if (isLightDay) {
-      // Completed a light recovery day cleanly: keep baseline steady; if felt easy/right, clear strike warning
+    } else if (isTrueLightDay || (isSlightlyReduced && f.feedback !== 'easy')) {
+      // Completed a light/reduced day cleanly: keep baseline steady; if felt easy/right, clear strike warning
       if (f.feedback !== 'hard' && laterFailures === 0) badDayStrikes = 0;
     } else {
       // Successful full-intensity session! Clear any previous bad-day strike immediately.
@@ -283,8 +289,7 @@ function prescription(allSessions, now = Date.now(), allOverrides = [], exercise
   let factor, restText;
   if (hours < 36) { factor = 0.72; restText = '輕量修復期'; }
   else if (hours < 48) { factor = 0.9; restText = '休息一日幾'; }
-  else if (hours <= 96) { factor = 1.0; restText = '黃金恢復期'; }
-  else if (hours <= 168) { factor = 0.95; restText = '隔咗幾日'; }
+  else if (hours <= 168) { factor = 1.0; restText = hours <= 96 ? '黃金恢復期' : '狀態保持期'; }
   else if (hours <= 336) { factor = 0.85; restText = '隔咗一至兩星期'; }
   else { factor = 0.75; restText = '安全重啟期'; }
 
@@ -343,17 +348,26 @@ function deriveLearnedRestDelta(allSessions, exercise = 'pushup') {
   return clamp(Math.round(rawSec / 5) * 5, -25, 35);
 }
 
-/* Percentage-aware & exercise-profile-aware intra-session adjustment */
+/* Percentage-aware & exercise-profile-aware intra-session adjustment.
+   Guarantees strict monotonic ordering: easy > right >= hard across all set counts. */
 function nextSetAdjustment(target, done, feedback, exercise = 'pushup', upcomingSetIdx = 1, plannedBase = null, learnedRestDelta = 0) {
   const prof = getProfile(exercise);
   const restMap = prof.baseRest;
   const tuneRest = base => clamp(base + learnedRestDelta, 35, 240);
 
+  const drop = Math.max(1, Math.round(target * prof.setDropPct));
+  const normalRight = Math.max(1, target - drop);
+  // Only honor micro-ladder plannedBase if the session is still on-track (not boosted above normalRight)
+  const rightNext = clamp(
+    (plannedBase !== null && plannedBase >= normalRight && plannedBase <= target) ? plannedBase : normalRight,
+    1,
+    prof.maxCap
+  );
+
   if (feedback === 'easy') {
     const boost = target <= 3 ? 1 : target >= 20 ? Math.max(2, Math.round(target * 0.12)) : 2;
-    const baseNext = plannedBase !== null ? Math.max(target, plannedBase) : target;
     return {
-      next: clamp(baseNext + boost, 1, prof.maxCap),
+      next: clamp(target + boost, 1, prof.maxCap),
       rest: tuneRest(restMap.easy),
       reason: `太輕鬆 · +${boost} 下`,
       offDayDeload: false,
@@ -361,12 +375,10 @@ function nextSetAdjustment(target, done, feedback, exercise = 'pushup', upcoming
   }
 
   if (feedback === 'right') {
-    const drop = Math.max(1, Math.round(target * prof.setDropPct));
-    const nextVal = plannedBase !== null ? plannedBase : Math.max(1, target - drop);
     return {
-      next: clamp(nextVal, 1, prof.maxCap),
+      next: rightNext,
       rest: tuneRest(restMap.right),
-      reason: nextVal === target ? '微階梯鞏固' : '階梯調整',
+      reason: rightNext === target ? '微階梯鞏固' : '階梯調整',
       offDayDeload: false,
     };
   }
@@ -374,14 +386,17 @@ function nextSetAdjustment(target, done, feedback, exercise = 'pushup', upcoming
   if (done < target) {
     const deloadNext = Math.max(1, Math.round(Math.max(1, done) * 0.68));
     return {
-      next: deloadNext,
+      next: Math.min(rightNext, deloadNext),
       rest: tuneRest(restMap.fail),
       reason: `保護減負 · 完成 ${done} 下`,
       offDayDeload: true,
     };
   }
 
-  const hardNext = Math.max(1, Math.round(target * (exercise === 'pullup' ? 0.72 : 0.76)));
+  let hardNext = Math.max(1, Math.round(target * (exercise === 'pullup' ? 0.72 : 0.76)));
+  if (hardNext >= rightNext) {
+    hardNext = rightNext > 1 ? rightNext - 1 : 1;
+  }
   return {
     next: hardNext,
     rest: tuneRest(restMap.hard),
@@ -1208,6 +1223,7 @@ function clearPreviewTimers() {
 function openSoundPackStudio() {
   const host = document.getElementById('modalHost');
   if (!host) return;
+  if (!host.hidden && phase === 'set') return; // Never clobber active mid-set rep picker modal
   clearPreviewTimers();
   host.hidden = false;
 
@@ -1244,41 +1260,41 @@ function openSoundPackStudio() {
       }
     };
 
+    const safePlay = fn => { try { ensureAudible(); fn(); } catch (e) {} };
+
     host.querySelectorAll('[data-pack]').forEach(btn => {
       btn.onclick = () => {
         clearPreviewTimers();
-        ensureAudible();
         prefs.soundPack = btn.getAttribute('data-pack');
         savePrefs();
         applyThemeAndSoundUI();
-        playGameMoveSFX(true, 2, false, 1.4, 0.25, prefs.soundPack);
+        safePlay(() => playGameMoveSFX(true, 2, false, 1.4, 0.25, prefs.soundPack));
         renderModalContent();
       };
     });
 
     document.getElementById('audMove').onclick = () => {
       clearPreviewTimers();
-      ensureAudible();
-      playGameMoveSFX(false, 1, false, 1.8, 0.3, prefs.soundPack);
-      previewTimers.push(setTimeout(() => {
-        playGameMoveSFX(true, 1, false, 1.8, 0.35, prefs.soundPack);
-      }, 1850));
+      safePlay(() => {
+        playGameMoveSFX(false, 1, false, 1.8, 0.3, prefs.soundPack);
+        previewTimers.push(setTimeout(() => {
+          safePlay(() => playGameMoveSFX(true, 1, false, 1.8, 0.35, prefs.soundPack));
+        }, 1850));
+      });
     };
 
     document.getElementById('audCombo').onclick = () => {
       clearPreviewTimers();
-      ensureAudible();
       [0, 1, 2, 4].forEach((r, idx) => {
         previewTimers.push(setTimeout(() => {
-          playGameMoveSFX(true, r, idx === 3, 0.68, 0.15, prefs.soundPack);
+          safePlay(() => playGameMoveSFX(true, r, idx === 3, 0.68, 0.15, prefs.soundPack));
         }, idx * 520));
       });
     };
 
     document.getElementById('audWin').onclick = () => {
       clearPreviewTimers();
-      ensureAudible();
-      playVictoryFanfare(true, prefs.soundPack);
+      safePlay(() => playVictoryFanfare(true, prefs.soundPack));
     };
 
     document.getElementById('closePackModal').onclick = () => {
@@ -2994,6 +3010,11 @@ function wireBaselineControl() {
   });
   document.getElementById('saveBase').onclick = () => {
     const baseline = parseInt(val.textContent, 10);
+    const currentB = deriveBaseline(store.sessions, store.overrides, exercise);
+    if (baseline === currentB) {
+      showToast(`${prof.name}基準已經係 ${baseline} 下`, '✓');
+      return;
+    }
     store.overrides.push({
       id: 'o' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
       at: Date.now(), baseline, exercise,
@@ -3210,6 +3231,9 @@ function updateFab() {
 function cancelSession() {
   stopTimers();
   stopProximitySensor();
+  clearTimeout(fabArmTimer);
+  const mh = document.getElementById('modalHost');
+  if (mh) { mh.hidden = true; mh.innerHTML = ''; }
   session = null;
   lastUndoable = null;
   fabStopArmed = false;
@@ -3219,6 +3243,7 @@ function cancelSession() {
 }
 document.getElementById('fab').onclick = () => {
   if (view === 'home' && phase === 'home') { startSession(); return; }
+  if (view !== 'home' || (phase !== 'set' && phase !== 'rest' && phase !== 'feedback')) return;
   if (!fabStopArmed) {
     fabStopArmed = true;
     updateFab();
@@ -3235,6 +3260,10 @@ function render() {
   stopTimers();
   const inActiveWorkout = (view === 'home') && (phase === 'set' || phase === 'rest' || phase === 'feedback');
   if (tabsNav) tabsNav.classList.toggle('locked', inActiveWorkout);
+  if (!inActiveWorkout) {
+    fabStopArmed = false;
+    clearTimeout(fabArmTimer);
+  }
   updateFab();
   if (phase !== 'home' && phase !== 'set') stopProximitySensor();
 
@@ -3478,6 +3507,9 @@ function render() {
   } else if (phase === 'rest') {
     restLeft = restSec;
     restTotal = Math.max(1, restSec);
+    let restEndAt = Date.now() + restLeft * 1000;
+    let restLaunched = false;
+    let lastSoundedSec = restLeft + 1;
     const doneSoFar = session.sets.reduce((acc, s) => acc + s.done, 0);
     const R = 74;
     const C = 2 * Math.PI * R;
@@ -3545,6 +3577,8 @@ function render() {
     };
 
     const launchNextSet = () => {
+      if (restLaunched || phase !== 'rest') return;
+      restLaunched = true;
       stopTimers();
       sound('bamboo');
       haptic([25, 40, 25]);
@@ -3555,14 +3589,17 @@ function render() {
     };
 
     document.getElementById('addRest15').onclick = () => {
-      restLeft += 15;
+      if (restLaunched || phase !== 'rest') return;
+      restEndAt += 15000;
       restTotal += 15;
+      restLeft = Math.max(0, Math.ceil((restEndAt - Date.now()) / 1000));
       const lastSet = session.sets[session.sets.length - 1];
       if (lastSet) lastSet.restAfterSec = (lastSet.restAfterSec || restSec) + 15;
       updateRestVisual();
       showToast('已延長 15 秒休息時間', '⏱');
     };
     document.getElementById('skipRest').onclick = () => {
+      if (restLaunched || phase !== 'rest') return;
       const lastSet = session.sets[session.sets.length - 1];
       if (lastSet) lastSet.restAfterSec = Math.max(0, restTotal - restLeft);
       launchNextSet();
@@ -3570,15 +3607,23 @@ function render() {
     const undoBtn = document.getElementById('undo');
     if (undoBtn) undoBtn.onclick = undo;
     const earlyBtn = document.getElementById('earlyFinishBtn');
-    if (earlyBtn) earlyBtn.onclick = () => endSession();
+    if (earlyBtn) earlyBtn.onclick = () => {
+      if (restLaunched || phase !== 'rest') return;
+      restLaunched = true;
+      endSession();
+    };
 
     timer = setInterval(() => {
-      restLeft--;
+      if (restLaunched || phase !== 'rest') { stopTimers(); return; }
+      restLeft = Math.max(0, Math.ceil((restEndAt - Date.now()) / 1000));
       updateRestVisual();
-      if (restLeft === 5) sound('bamboo');
-      else if (restLeft > 0 && restLeft <= 3) sound('restTick');
+      if (restLeft !== lastSoundedSec) {
+        lastSoundedSec = restLeft;
+        if (restLeft === 5) sound('bamboo');
+        else if (restLeft > 0 && restLeft <= 3) sound('restTick');
+      }
       if (restLeft <= 0) launchNextSet();
-    }, 1000);
+    }, 250);
 
   } else if (phase === 'done') {
     const doneTotal = session.sets.reduce((t, x) => t + x.done, 0);
@@ -3724,6 +3769,7 @@ function animateCounter(elId, finalVal, suffix = '') {
 
 /* ---------- Workout Execution & 60fps Biomechanical Rhythm Lane ---------- */
 function startSession() {
+  if (phase !== 'home') return;
   sound('wood');
   haptic(25);
   const prof = getProfile(exercise);
@@ -3942,6 +3988,7 @@ function runLane() {
 }
 
 function finishSet(feedback, done) {
+  if ((phase !== 'set' && phase !== 'feedback') || !session) return;
   sound(feedback);
   const failedRep = done < target ? done + 1 : null;
   session.sets.push({
@@ -3986,6 +4033,19 @@ function finishSet(feedback, done) {
 }
 
 function midHard() {
+  if (phase !== 'set' || !session) return;
+  const host = document.getElementById('modalHost');
+  if (host && !host.hidden) return; // Ignore double-taps while rep-picker modal is already open
+  const lead = getProfile(exercise).leadInSec;
+  if (setIndex === 0 && elapsed() < lead) {
+    stopTimers();
+    stopProximitySensor();
+    session = null;
+    phase = 'home';
+    showToast('已於預備期間取消，未記錄訓練', '↩');
+    render();
+    return;
+  }
   const estDone = completedReps();
   if (timer) { clearInterval(timer); timer = null; }
   if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
@@ -4002,7 +4062,8 @@ function midHard() {
 }
 
 function undo() {
-  if (!lastUndoable) return;
+  if (phase !== 'rest' || !lastUndoable || !session) return;
+  stopTimers();
   session.sets.pop();
   setIndex = lastUndoable.setIndex;
   target = lastUndoable.target;
@@ -4015,6 +4076,7 @@ function undo() {
 }
 
 function endSession() {
+  if (phase === 'done' || !session) return;
   stopTimers();
   stopProximitySensor();
   session.endedAt = Date.now();
@@ -4041,7 +4103,8 @@ function endSession() {
 function infographicHTML(exId) {
   const mine = ofExercise(store.sessions, exId);
   const t = deriveRichTelemetry(store.sessions, store.overrides, exId);
-  if (!mine.length) {
+  const points = baselineHistory(store.sessions, store.overrides, exId);
+  if (!mine.length || !points.length) {
     return `<div class="hero fadein">
       <div class="kicker">${exerciseName(exId)} // TELEMETRY STANDBY</div>
       <h2 style="margin-top:8px">等待首次${exerciseName(exId)}數據解鎖圖表</h2>
@@ -4049,7 +4112,6 @@ function infographicHTML(exId) {
     </div>`;
   }
 
-  const points = baselineHistory(store.sessions, store.overrides, exId);
   const first = points[0].baseline;
   const current = points[points.length - 1].baseline;
   const change = current - first;
@@ -4404,6 +4466,7 @@ function renderBackup() {
   document.getElementById('copy').onclick = async () => {
     const t = document.getElementById('exportText');
     t.select();
+    if (t.setSelectionRange) t.setSelectionRange(0, t.value.length);
     try {
       await navigator.clipboard.writeText(t.value);
       showToast('備份文字已複製到剪貼簿！', '📋');
@@ -4440,7 +4503,8 @@ function renderBackup() {
       msg.style.color = 'var(--ink)';
       msg.innerHTML = `<div><b>✓ 校驗碼通過！</b>備份內含 ${incoming.length} 次紀錄${perEx ? `（${perEx}）` : ''} · 將新增 <b>${merged.added}</b> 次 · 合併後共 <b>${merged.sessions.length}</b> 次。</div>
         <button type="button" id="confirmImport" style="margin-top:10px;width:100%;background:var(--jade);color:#fff;border-color:var(--ink)">確認合併恢復</button>`;
-      document.getElementById('confirmImport').onclick = () => {
+      document.getElementById('confirmImport').onclick = function() {
+        this.disabled = true;
         store.sessions = merged.sessions;
         store.overrides = mergedO.overrides;
         saveStore();
@@ -4458,7 +4522,7 @@ function renderBackup() {
   document.getElementById('resetAll').onclick = () => {
     showConfirmModal({
       title: '確定剷除所有訓練資料？',
-      body: '呢個動作會清空裝置上全部掌上壓與引體上升紀錄同基準設定。真係要重置系統？',
+      body: '呢個動作會清空裝置上全部運動紀錄同基準設定。真係要重置系統？',
       confirmText: '永久剷除並重置',
       danger: true,
       onConfirm: () => {
