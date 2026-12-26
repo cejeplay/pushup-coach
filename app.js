@@ -369,12 +369,41 @@ function renderExercisePlaceholder() {
   wireExercisePicker();
   document.getElementById('backPushup').onclick = () => { phase = 'cards'; render(); };
 }
+function exerciseCardHTML(def) {
+  const mine = ofExercise(store.sessions, def.id);
+  const p = prescription(store.sessions, Date.now(), store.overrides, def.id);
+  const last = mine[mine.length - 1];
+  const daysAgo = last ? Math.floor((Date.now() - last.startedAt) / 86400000) : null;
+  const lastText = !last ? '未開始' : daysAgo === 0 ? '今日' : daysAgo === 1 ? '昨日' : `${daysAgo} 日前`;
+  const points = baselineHistory(store.sessions, store.overrides, def.id);
+  const trend = points.length > 1 ? points[points.length - 1].baseline - points[0].baseline : 0;
+  const ready = def.status === 'ready';
+  return `<button class="excard" data-card="${def.id}">
+    <span class="excard-top"><b>${def.name}</b><span class="setpill">${ready ? `今日 ${p.target} 下` : 'Working in progress'}</span></span>
+    <span class="excard-stats">
+      <span><b>${p.baseline} 下</b><small>基準${trend > 0 ? ` · +${trend}` : ''}</small></span>
+      <span><b>${mine.length} 次</b><small>訓練</small></span>
+      <span><b>${lastText}</b><small>上次</small></span>
+    </span></button>`;
+}
+function renderCards() {
+  const hour = new Date().getHours();
+  const greet = hour < 11 ? '早晨' : hour < 18 ? '午安' : '晚安';
+  app.innerHTML = `<div class="fadein"><div class="kicker">${greet}</div>
+    <h1>今日練邊樣？</h1>
+    ${EXERCISE_DEFS.map(exerciseCardHTML).join('')}
+    <button class="excard muted-card" data-card="more"><span class="excard-top"><b>更多運動</b><span class="muted">敬請期待</span></span></button></div>`;
+  app.querySelectorAll('[data-card]').forEach(b => b.onclick = () => {
+    exercise = b.dataset.card; phase = 'home'; render();
+  });
+}
 function render() {
   clearInterval(timer);
 document.querySelectorAll('#tabs button').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   if (view === 'history') return renderHistory();
   if (view === 'backup') return renderBackup();
+  if (phase === 'cards') return renderCards();
   if (phase === 'home' && exercise !== 'pushup') return renderExercisePlaceholder();
   if (phase === 'home') {
     const p = prescription(store.sessions, Date.now(), store.overrides);
@@ -386,7 +415,8 @@ document.querySelectorAll('#tabs button').forEach(b =>
       <div class="hero center"><div class="kicker">今日第一 set</div>
       <div class="big">${p.target}<small> 下</small></div>
       <div class="muted">共三 set · 兩秒落，兩秒上</div></div>
-        ${ofExercise(store.sessions, 'pushup').length ? '' : baselineControlHTML(p.baseline, 'pushup')}
+      <div class="card muted">${p.reason}</div>
+      ${ofExercise(store.sessions, 'pushup').length ? '' : baselineControlHTML(p.baseline, 'pushup')}
       <button class="primary" id="start">開始</button>`;
     setChar(0);
     document.getElementById('backCards').onclick = () => { phase = 'cards'; render(); };
@@ -413,6 +443,7 @@ document.querySelectorAll('#tabs button').forEach(b =>
   } else if (phase === 'rest') {
     app.innerHTML = `<div class="toprow"><span class="muted">休息中，下一 set</span>${setPill(setIndex + 2)}</div>${charSVG()}
       <div class="big" id="rest">${restSec}</div>
+      <div class="card">下一 set：<b>${nextTarget} 下</b> · <span class="muted">${reason}</span></div>
         ${lastUndoable ? '<button id="undo" style="width:100%">撳錯咗？撤銷上一個選擇</button>' : ''}`;
     setChar(0);
     const undoBtn = document.getElementById('undo');
