@@ -4,6 +4,15 @@
    from those facts, so a future algorithm can replay the same history. */
 const STORAGE_KEY = 'pushupCoach.v1';
 const ALGORITHM_VERSION = 2;
+/* Every exercise is one entry here. Records, baselines, history and backup
+   are all keyed by exercise id, so adding an exercise later needs no
+   data migration: old records without an exercise field mean pushup. */
+const EXERCISE_DEFS = [
+  { id: 'pushup', name: '掌上壓', status: 'ready', defaultBaseline: 5 },
+  { id: 'pullup', name: '引體上升', status: 'wip', defaultBaseline: 3 },
+];
+const exerciseName = id => (EXERCISE_DEFS.find(e => e.id === id) || {}).name || id;
+const ofExercise = (list, id) => list.filter(x => (x.exercise || 'pushup') === id);
 const TEMPO = { down: 2, up: 2 };
 /* Expected rep drop by set index under the program's own rest scheme.
    Later sets are prescribed fewer reps on purpose, so their feedback must
@@ -32,7 +41,9 @@ function estimateCapacity(sessions) {
    two consecutive just-right first sets at baseline step up (progressive
    overload must be tested, not waited for), hard steps down.
    Light days (target below baseline) never raise it. */
-function deriveBaseline(sessions, overrides = []) {
+function deriveBaseline(allSessions, allOverrides = [], exercise = 'pushup') {
+  const sessions = ofExercise(allSessions, exercise);
+  const overrides = ofExercise(allOverrides, exercise);
   const events = [
     ...sessions.map(session => ({ at: session.startedAt, session })),
     ...overrides.map(o => ({ at: o.at, override: o })),
@@ -53,16 +64,18 @@ function deriveBaseline(sessions, overrides = []) {
   return baseline;
 }
 
-function prescription(sessions, now = Date.now(), overrides = []) {
+function prescription(allSessions, now = Date.now(), allOverrides = [], exercise = 'pushup') {
+  const sessions = ofExercise(allSessions, exercise);
+  const overrides = ofExercise(allOverrides, exercise);
   if (!sessions.length) {
-    const baseline = deriveBaseline(sessions, overrides);
+    const baseline = deriveBaseline(allSessions, allOverrides, exercise);
     return { target: baseline, baseline, capacity: null,
       reason: overrides.length
         ? `你將基準 set 做 ${baseline} 下，今日第一 set 就由 ${baseline} 下開始。做完撳三個掣，program 會由呢度繼續適應你。`
         : '第一次係校準，預設由五下開始。你亦可以喺下面自己 set 一個基準，例如你平時做到三十下，就 set 三十。' };
   }
   const capacity = estimateCapacity(sessions);
-  const baseline = deriveBaseline(sessions, overrides);
+  const baseline = deriveBaseline(allSessions, allOverrides, exercise);
   const last = sessions[sessions.length - 1];
   const hours = Math.max(0, (now - last.endedAt) / 3600000);
   let factor, restText;
@@ -98,9 +111,13 @@ function encodeBackup(sessions, overrides = []) {
   const bytes = new TextEncoder().encode(payload);
   let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
   const code = btoa(bin);
-  const p = prescription(sessions, Date.now(), overrides);
-  return ['掌上壓備份', `日期：${new Date().toISOString().slice(0, 10)}`,
-    `訓練紀錄：${sessions.length} 次`, `目前基準：${p.baseline} 下`,
+  const lines = EXERCISE_DEFS
+    .map(e => ({ e, n: ofExercise(sessions, e.id).length,
+      baseline: deriveBaseline(sessions, overrides, e.id) }))
+    .filter(x => x.n > 0 || ofExercise(overrides, x.e.id).length > 0)
+    .map(x => `${x.e.name}：${x.n} 次，基準 ${x.baseline} 下`);
+  return ['健身教練備份', `日期：${new Date().toISOString().slice(0, 10)}`,
+    `訓練紀錄：共 ${sessions.length} 次`, ...(lines.length ? lines : ['未有紀錄']),
     '--- 以下唔好修改 ---', `PUSHUP1.${code}`, `校驗碼：${checksum(code)}`, '--- 備份完 ---'].join('\n');
 }
 function decodeBackup(text) {
@@ -128,7 +145,7 @@ function mergeSessions(existing, incoming) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { estimateCapacity, deriveBaseline, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions, mergeOverrides };
+  module.exports = { EXERCISE_DEFS, ofExercise, estimateCapacity, deriveBaseline, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions, mergeOverrides };
 }
 
 /* ---------- Browser app ---------- */
@@ -145,7 +162,10 @@ let timer = null, startAt = 0, lastSeg = -99, audio = null, lastUndoable = null;
 function loadStore() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) { const d = JSON.parse(raw); if (Array.isArray(d.sessions)) { d.overrides = Array.isArray(d.overrides) ? d.overrides : []; return d; } }
+    if (raw) { const d = JSON.parse(raw); if (Array.isArray(d.sessions)) { d.overrides = Array.isArray(d.overrides) ? d.overrides : [];
+      d.sessions.forEach(x => x.exercise = x.exercise || 'pushup');
+      d.overrides.forEach(x => x.exercise = x.exercise || 'pushup');
+      return d; } }
   } catch (e) { /* storage unavailable: run without persistence */ }
   return { version: 1, sessions: [], overrides: [] };
 }
@@ -205,8 +225,8 @@ function fmtDate(ts) {
   return new Date(ts).toLocaleString('zh-Hant', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-function baselineControlHTML(current) {
-  return `<div class="card"><b>基準：<span id="baseVal">${current}</span> 下</b>
+function baselineControlHTML(current, exId = exercise) {
+  return `<div class="card"><b>${exerciseName(exId)}基準：<span id="baseVal">${current}</span> 下</b>
     <div class="muted small">基準即係你新鮮狀態下，第一 set 做幾多下會啱啱好。你隨時可以改，program 之後會由新基準繼續適應你。</div>
     <div class="row" style="margin-top:10px">
       <button data-base="-5">−5</button><button data-base="-1">−1</button>
@@ -223,15 +243,11 @@ function wireBaselineControl() {
   document.getElementById('saveBase').onclick = () => {
     const baseline = parseInt(val.textContent, 10);
     store.overrides.push({ id: 'o' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-      at: Date.now(), baseline });
+      at: Date.now(), baseline, exercise });
     saveStore(); render();
   };
 }
-const EXERCISES = [
-  { id: 'pushup', name: '掌上壓' },
-  { id: 'pullup', name: '引體上升' },
-  { id: 'more', name: '更多運動' },
-];
+const EXERCISES = [...EXERCISE_DEFS, { id: 'more', name: '更多運動' }];
 function exercisePickerHTML() {
   return `<div class="exercises" role="tablist" aria-label="選擇運動">` +
     EXERCISES.map(e => `<button role="tab" data-exercise="${e.id}" class="${exercise === e.id ? 'active' : ''}">${e.name}</button>`).join('') +
@@ -239,7 +255,7 @@ function exercisePickerHTML() {
 }
 function wireExercisePicker() {
   app.querySelectorAll('[data-exercise]').forEach(b => b.onclick = () => {
-    exercise = b.dataset.exercise; phase = 'home'; render();
+    exercise = b.dataset.exercise; if (view === 'home') phase = 'home'; render();
   });
 }
 function pullupSVG() {
@@ -283,7 +299,7 @@ function render() {
       <div class="big">${p.target} 下</div>
       <div class="center muted">第一 set · 共三 set · 兩秒落，兩秒上</div>
       <div class="card">${p.reason}</div>
-      ${store.sessions.length ? '' : baselineControlHTML(p.baseline)}
+      ${ofExercise(store.sessions, 'pushup').length ? '' : baselineControlHTML(p.baseline, 'pushup')}
       <button class="primary" id="start">開始</button>
       <p class="muted small center">你只需要撳三個掣：太輕鬆、啱啱好、太辛苦。其他全部由 program 決定。</p>`;
     setChar(0);
@@ -433,8 +449,10 @@ function endSession() {
 }
 
 function renderHistory() {
-  const p = prescription(store.sessions, Date.now(), store.overrides);
-  const items = [...store.sessions].reverse().map(s => {
+  if (exercise === 'more') exercise = 'pushup';
+  const p = prescription(store.sessions, Date.now(), store.overrides, exercise);
+  const mine = ofExercise(store.sessions, exercise);
+  const items = [...mine].reverse().map(s => {
     const rows = s.sets.map((x, i) =>
       `第 ${i + 1} set：${x.done}/${x.target} 下，${LABEL[x.feedback]}` +
       (x.restAfterSec ? `，之後休息 ${x.restAfterSec} 秒` : '')).join('<br>');
@@ -442,10 +460,12 @@ function renderHistory() {
       <button data-del="${s.id}">刪除呢次紀錄</button></div>`;
   }).join('');
   app.innerHTML = `<h1>紀錄</h1>
-    <div class="card">共 ${store.sessions.length} 次訓練，目前基準 ${p.baseline} 下。<br>
+    ${exercisePickerHTML()}
+    <div class="card">${exerciseName(exercise)}共 ${mine.length} 次訓練，目前基準 ${p.baseline} 下。<br>
     <span class="muted">原始紀錄完整保存；基準係由紀錄推算出嚟，刪走一次訓練之後會重新推算。你亦可以隨時自己改基準。</span></div>
-    ${baselineControlHTML(p.baseline)}
+    ${baselineControlHTML(p.baseline, exercise)}
     ${items || '<p class="muted">未有紀錄。完成第一次訓練之後，呢度會出現。</p>'}`;
+  wireExercisePicker();
   wireBaselineControl();
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const s = store.sessions.find(x => x.id === b.dataset.del);
@@ -487,10 +507,14 @@ function renderBackup() {
     try {
       const incomingData = decodeBackup(document.getElementById('importText').value);
       const incoming = incomingData.sessions;
+      incoming.forEach(x => x.exercise = x.exercise || 'pushup');
+      incomingData.overrides.forEach(x => x.exercise = x.exercise || 'pushup');
       const merged = mergeSessions(store.sessions, incoming);
       const mergedO = mergeOverrides(store.overrides, incomingData.overrides);
       const last = incoming[incoming.length - 1];
-      msg.innerHTML = `呢份備份有 ${incoming.length} 次紀錄${last ? `，去到 ${fmtDate(last.startedAt)}` : ''}。` +
+      const perEx = EXERCISE_DEFS.map(e => ({ e, n: ofExercise(incoming, e.id).length })).filter(x => x.n)
+        .map(x => `${x.e.name} ${x.n} 次`).join('、');
+      msg.innerHTML = `呢份備份有 ${incoming.length} 次紀錄${perEx ? `（${perEx}）` : ''}${last ? `，去到 ${fmtDate(last.startedAt)}` : ''}。` +
         `合併之後會新增 ${merged.added} 次，總共 ${merged.sessions.length} 次，唔會覆蓋現有紀錄。` +
         `<br><button id="confirmImport" style="margin-top:10px">確認合併</button>`;
       document.getElementById('confirmImport').onclick = () => {
