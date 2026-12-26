@@ -236,11 +236,20 @@ function pluck(freq, t0) {
   src.connect(f).connect(g).connect(c.destination);
   src.start(c.currentTime + t0);
 }
-function sound(name) {
+function sound(name, rep = 0, isLast = false) {
   try {
     if (name === 'wood') { partial(840, 0, 0.16, 0.3); partial(1320, 0, 0.09, 0.1); sNoise(0, 0.03, 2400, 1, 0.06); }
-    else if (name === 'breathDown') sNoise(0, 1.9, 480, 0.7, 0.13, 'lowpass');
-    else if (name === 'breathUp') sNoise(0, 1.9, 780, 0.7, 0.1, 'lowpass');
+    else if (name === 'repDown' || name === 'repUp') {
+      // Rhythm-game feel: each rep climbs a pentatonic ladder, so the
+      // set itself becomes a little melody that resolves on the last rep.
+      const scale = [262, 294, 330, 392, 440, 523, 587, 659, 784, 880, 1047, 1175, 1319, 1568, 1760];
+      const base = scale[Math.min(rep, scale.length - 2)];
+      if (name === 'repDown') { pluck(base, 0); partial(base * 2, 0, 0.35, 0.08); }
+      else {
+        pluck(base * 1.5, 0); partial(base * 3, 0, 0.4, 0.09);
+        if (isLast) { pluck(base * 2, 0.12); partial(base * 4, 0.12, 0.7, 0.1); }
+      }
+    }
     else if (name === 'easy') [523, 659, 784].forEach((f, i) => pluck(f, i * 0.11));
     else if (name === 'right') [1, 2.76, 5.4].forEach((m, i) => partial(220 * m, 0, 2.6, 0.2 / (i + 1)));
     else if (name === 'hard') {
@@ -479,7 +488,7 @@ function runLane() {
       setChar(seg % 2 ? 1 - frac : frac);
       repEl.textContent = Math.floor(seg / 2) + 1;
       ph.textContent = seg % 2 ? '推上嚟' : '落去';
-      if (seg !== lastSeg) { lastSeg = seg; sound(seg % 2 ? 'breathUp' : 'breathDown'); }
+      if (seg !== lastSeg) { lastSeg = seg; const rep = Math.floor(seg / 2); sound(seg % 2 ? 'repUp' : 'repDown', rep, rep === target - 1); }
     }
   }, 30);
 }
