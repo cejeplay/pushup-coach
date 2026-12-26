@@ -32,29 +32,37 @@ function estimateCapacity(sessions) {
    two consecutive just-right first sets at baseline step up (progressive
    overload must be tested, not waited for), hard steps down.
    Light days (target below baseline) never raise it. */
-function deriveBaseline(sessions) {
-  if (!sessions.length) return 5;
-  let baseline = sessions[0].sets[0] ? sessions[0].sets[0].target : 5;
-  let streak = 0;
-  for (const session of sessions) {
-    const f = session.sets[0];
+function deriveBaseline(sessions, overrides = []) {
+  const events = [
+    ...sessions.map(session => ({ at: session.startedAt, session })),
+    ...overrides.map(o => ({ at: o.at, override: o })),
+  ].sort((a, b) => a.at - b.at);
+  if (!events.length) return 5;
+  let baseline = 5, streak = 0, started = false;
+  for (const ev of events) {
+    if (ev.override) { baseline = clamp(ev.override.baseline, 1, 40); streak = 0; started = true; continue; }
+    const f = ev.session.sets[0];
     if (!f) continue;
-    if (f.done < f.target) { baseline = clamp(Math.min(baseline, f.done - 1), 1, 15); streak = 0; }
-    else if (f.feedback === 'hard') { baseline = clamp(baseline - 1, 1, 15); streak = 0; }
+    if (!started) { baseline = f.target; started = true; }
+    if (f.done < f.target) { baseline = clamp(Math.min(baseline, f.done - 1), 1, 40); streak = 0; }
+    else if (f.feedback === 'hard') { baseline = clamp(baseline - 1, 1, 40); streak = 0; }
     else if (f.target < baseline) { streak = 0; }
-    else if (f.feedback === 'easy') { baseline = clamp(baseline + 1, 1, 15); streak = 0; }
-    else { streak++; if (streak >= 2) { baseline = clamp(baseline + 1, 1, 15); streak = 0; } }
+    else if (f.feedback === 'easy') { baseline = clamp(baseline + 1, 1, 40); streak = 0; }
+    else { streak++; if (streak >= 2) { baseline = clamp(baseline + 1, 1, 40); streak = 0; } }
   }
   return baseline;
 }
 
-function prescription(sessions, now = Date.now()) {
+function prescription(sessions, now = Date.now(), overrides = []) {
   if (!sessions.length) {
-    return { target: 5, baseline: 5, capacity: null,
-      reason: '第一次係校準，由五下開始。做完之後撳三個掣其中一個，program 會慢慢學你嘅水平。' };
+    const baseline = deriveBaseline(sessions, overrides);
+    return { target: baseline, baseline, capacity: null,
+      reason: overrides.length
+        ? `你將基準 set 做 ${baseline} 下，今日第一 set 就由 ${baseline} 下開始。做完撳三個掣，program 會由呢度繼續適應你。`
+        : '第一次係校準，預設由五下開始。你亦可以喺下面自己 set 一個基準，例如你平時做到三十下，就 set 三十。' };
   }
   const capacity = estimateCapacity(sessions);
-  const baseline = deriveBaseline(sessions);
+  const baseline = deriveBaseline(sessions, overrides);
   const last = sessions[sessions.length - 1];
   const hours = Math.max(0, (now - last.endedAt) / 3600000);
   let factor, restText;
@@ -64,7 +72,7 @@ function prescription(sessions, now = Date.now()) {
   else if (hours <= 168) { factor = 0.95; restText = '隔咗幾日，身體有少少生疏，用基準嘅九成半'; }
   else if (hours <= 336) { factor = 0.85; restText = '隔咗一至兩個星期，先用基準嘅八成半熱返身'; }
   else { factor = 0.75; restText = '隔咗兩個星期以上，重新校準，用基準嘅七成半'; }
-  const target = clamp(Math.round(baseline * factor), 1, 15);
+  const target = clamp(Math.round(baseline * factor), 1, 40);
   return { target, baseline, capacity,
     reason: `你嘅基準係 ${baseline} 下。${restText}，所以今日第一 set ${target} 下。` };
 }
@@ -85,12 +93,12 @@ function checksum(text) {
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(16).toUpperCase().padStart(8, '0');
 }
-function encodeBackup(sessions) {
-  const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), sessions });
+function encodeBackup(sessions, overrides = []) {
+  const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), sessions, overrides });
   const bytes = new TextEncoder().encode(payload);
   let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
   const code = btoa(bin);
-  const p = prescription(sessions);
+  const p = prescription(sessions, Date.now(), overrides);
   return ['掌上壓備份', `日期：${new Date().toISOString().slice(0, 10)}`,
     `訓練紀錄：${sessions.length} 次`, `目前基準：${p.baseline} 下`,
     '--- 以下唔好修改 ---', `PUSHUP1.${code}`, `校驗碼：${checksum(code)}`, '--- 備份完 ---'].join('\n');
@@ -104,7 +112,13 @@ function decodeBackup(text) {
   const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
   const data = JSON.parse(new TextDecoder().decode(bytes));
   if (!data || !Array.isArray(data.sessions)) throw new Error('備份格式唔啱。');
-  return data.sessions;
+  return { sessions: data.sessions, overrides: Array.isArray(data.overrides) ? data.overrides : [] };
+}
+function mergeOverrides(existing, incoming) {
+  const byId = new Map(existing.map(o => [o.id, o]));
+  let added = 0;
+  for (const o of incoming) if (o && o.id && !byId.has(o.id)) { byId.set(o.id, o); added++; }
+  return { overrides: [...byId.values()].sort((a, b) => a.at - b.at), added };
 }
 function mergeSessions(existing, incoming) {
   const byId = new Map(existing.map(s => [s.id, s]));
@@ -114,7 +128,7 @@ function mergeSessions(existing, incoming) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { estimateCapacity, deriveBaseline, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions };
+  module.exports = { estimateCapacity, deriveBaseline, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions, mergeOverrides };
 }
 
 /* ---------- Browser app ---------- */
@@ -130,9 +144,9 @@ let timer = null, startAt = 0, lastSeg = -99, audio = null, lastUndoable = null;
 function loadStore() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) { const d = JSON.parse(raw); if (Array.isArray(d.sessions)) return d; }
+    if (raw) { const d = JSON.parse(raw); if (Array.isArray(d.sessions)) { d.overrides = Array.isArray(d.overrides) ? d.overrides : []; return d; } }
   } catch (e) { /* storage unavailable: run without persistence */ }
-  return { version: 1, sessions: [] };
+  return { version: 1, sessions: [], overrides: [] };
 }
 function saveStore() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); } catch (e) {}
@@ -190,6 +204,28 @@ function fmtDate(ts) {
   return new Date(ts).toLocaleString('zh-Hant', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+function baselineControlHTML(current) {
+  return `<div class="card"><b>基準：<span id="baseVal">${current}</span> 下</b>
+    <div class="muted small">基準即係你新鮮狀態下，第一 set 做幾多下會啱啱好。你隨時可以改，program 之後會由新基準繼續適應你。</div>
+    <div class="row" style="margin-top:10px">
+      <button data-base="-5">−5</button><button data-base="-1">−1</button>
+      <button data-base="1">+1</button><button data-base="5">+5</button>
+    </div>
+    <button id="saveBase" style="width:100%;margin-top:10px">Set 做呢個基準</button></div>`;
+}
+function wireBaselineControl() {
+  const val = document.getElementById('baseVal');
+  if (!val) return;
+  app.querySelectorAll('[data-base]').forEach(b => b.onclick = () => {
+    val.textContent = clamp(parseInt(val.textContent, 10) + parseInt(b.dataset.base, 10), 1, 40);
+  });
+  document.getElementById('saveBase').onclick = () => {
+    const baseline = parseInt(val.textContent, 10);
+    store.overrides.push({ id: 'o' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      at: Date.now(), baseline });
+    saveStore(); render();
+  };
+}
 function render() {
   clearInterval(timer);
   document.querySelectorAll('#tabs button').forEach(b =>
@@ -197,16 +233,18 @@ function render() {
   if (view === 'history') return renderHistory();
   if (view === 'backup') return renderBackup();
   if (phase === 'home') {
-    const p = prescription(store.sessions);
+    const p = prescription(store.sessions, Date.now(), store.overrides);
     target = p.target;
     plannedSets = 3;
     app.innerHTML = `<div class="toprow"><span class="muted">掌上壓教練</span>${setPill(1)}</div>${charSVG()}
       <div class="big">${p.target} 下</div>
       <div class="center muted">第一 set · 共三 set · 兩秒落，兩秒上</div>
       <div class="card">${p.reason}</div>
+      ${store.sessions.length ? '' : baselineControlHTML(p.baseline)}
       <button class="primary" id="start">開始</button>
       <p class="muted small center">你只需要撳三個掣：太輕鬆、啱啱好、太辛苦。其他全部由 program 決定。</p>`;
     setChar(0);
+    wireBaselineControl();
     document.getElementById('start').onclick = startSession;
   } else if (phase === 'set') {
     let blocks = '';
@@ -261,7 +299,7 @@ function render() {
 
 function startSession() {
   beep(660);
-  const p = prescription(store.sessions);
+  const p = prescription(store.sessions, Date.now(), store.overrides);
   target = p.target; setIndex = 0; plannedSets = 3;
   session = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
     startedAt: Date.now(), endedAt: null, exercise: 'pushup',
@@ -351,7 +389,7 @@ function endSession() {
 }
 
 function renderHistory() {
-  const p = prescription(store.sessions);
+  const p = prescription(store.sessions, Date.now(), store.overrides);
   const items = [...store.sessions].reverse().map(s => {
     const rows = s.sets.map((x, i) =>
       `第 ${i + 1} set：${x.done}/${x.target} 下，${LABEL[x.feedback]}` +
@@ -361,8 +399,10 @@ function renderHistory() {
   }).join('');
   app.innerHTML = `<h1>紀錄</h1>
     <div class="card">共 ${store.sessions.length} 次訓練，目前基準 ${p.baseline} 下。<br>
-    <span class="muted">原始紀錄完整保存；基準係由紀錄推算出嚟，刪走一次訓練之後會重新推算。</span></div>
+    <span class="muted">原始紀錄完整保存；基準係由紀錄推算出嚟，刪走一次訓練之後會重新推算。你亦可以隨時自己改基準。</span></div>
+    ${baselineControlHTML(p.baseline)}
     ${items || '<p class="muted">未有紀錄。完成第一次訓練之後，呢度會出現。</p>'}`;
+  wireBaselineControl();
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const s = store.sessions.find(x => x.id === b.dataset.del);
     if (confirm(`刪除 ${fmtDate(s.startedAt)} 呢次紀錄？刪除之後基準會重新推算。`)) {
@@ -376,7 +416,7 @@ function renderBackup() {
   app.innerHTML = `<h1>備份</h1>
     <p class="muted">成個備份就係一段文字。存入備忘錄、寄俾自己，或者下載做文字檔都得。恢復嗰陣貼返入嚟就得。</p>
     <h2>匯出</h2>
-    <textarea id="exportText" readonly>${encodeBackup(store.sessions)}</textarea>
+    <textarea id="exportText" readonly>${encodeBackup(store.sessions, store.overrides)}</textarea>
     <div class="row" style="margin-top:10px">
       <button id="copy">複製備份文字</button>
       <button id="download">下載文字檔</button>
@@ -401,14 +441,16 @@ function renderBackup() {
   document.getElementById('check').onclick = () => {
     const msg = document.getElementById('importMsg');
     try {
-      const incoming = decodeBackup(document.getElementById('importText').value);
+      const incomingData = decodeBackup(document.getElementById('importText').value);
+      const incoming = incomingData.sessions;
       const merged = mergeSessions(store.sessions, incoming);
+      const mergedO = mergeOverrides(store.overrides, incomingData.overrides);
       const last = incoming[incoming.length - 1];
       msg.innerHTML = `呢份備份有 ${incoming.length} 次紀錄${last ? `，去到 ${fmtDate(last.startedAt)}` : ''}。` +
         `合併之後會新增 ${merged.added} 次，總共 ${merged.sessions.length} 次，唔會覆蓋現有紀錄。` +
         `<br><button id="confirmImport" style="margin-top:10px">確認合併</button>`;
       document.getElementById('confirmImport').onclick = () => {
-        store.sessions = merged.sessions; saveStore();
+        store.sessions = merged.sessions; store.overrides = mergedO.overrides; saveStore();
         alert('恢復完成。'); view = 'history'; render();
       };
     } catch (e) { msg.textContent = e.message; }
