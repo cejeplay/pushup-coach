@@ -3186,11 +3186,56 @@ function levelProgressHTML(t) {
   </div>`;
 }
 
+/* ---------- Floating start / stop button ----------
+   Inside an exercise the bottom tabs are useless, so the dock becomes one
+   floating button: start on the exercise home, stop during the workout. */
+let fabStopArmed = false;
+let fabArmTimer = null;
+function updateFab() {
+  const fab = document.getElementById('fab');
+  if (!fab) return;
+  const inExercise = view === 'home' && phase === 'home';
+  const inWorkout = view === 'home' && (phase === 'set' || phase === 'rest' || phase === 'feedback');
+  if (tabsNav) tabsNav.style.display = (inExercise || inWorkout) ? 'none' : '';
+  fab.hidden = !(inExercise || inWorkout);
+  fab.classList.toggle('stop', inWorkout);
+  if (inExercise) {
+    fabStopArmed = false;
+    const prof = getProfile(exercise);
+    fab.innerHTML = `<span>開始${prof.name}訓練</span><span class="btn-sub">${prof.leadInSec}秒預備 · GO!</span>`;
+  } else if (inWorkout) {
+    fab.innerHTML = fabStopArmed ? '<span>再撳一次確認停止</span>' : '<span>■ 停止運動</span>';
+  }
+}
+function cancelSession() {
+  stopTimers();
+  stopProximitySensor();
+  session = null;
+  lastUndoable = null;
+  fabStopArmed = false;
+  phase = 'home';
+  showToast('已取消，今次唔會記錄', '■');
+  render();
+}
+document.getElementById('fab').onclick = () => {
+  if (view === 'home' && phase === 'home') { startSession(); return; }
+  if (!fabStopArmed) {
+    fabStopArmed = true;
+    updateFab();
+    clearTimeout(fabArmTimer);
+    fabArmTimer = setTimeout(() => { fabStopArmed = false; updateFab(); }, 3000);
+    return;
+  }
+  clearTimeout(fabArmTimer);
+  cancelSession();
+};
+
 /* ---------- Main Render Switch ---------- */
 function render() {
   stopTimers();
   const inActiveWorkout = (view === 'home') && (phase === 'set' || phase === 'rest' || phase === 'feedback');
   if (tabsNav) tabsNav.classList.toggle('locked', inActiveWorkout);
+  updateFab();
   if (phase !== 'home' && phase !== 'set') stopProximitySensor();
 
   document.querySelectorAll('#tabs button').forEach(b =>
@@ -3277,10 +3322,6 @@ function render() {
       ${recoveryGaugeHTML(t)}
       ${ofExercise(store.sessions, exercise).length ? '' : baselineControlHTML(t.baseline, exercise)}
 
-      <button type="button" class="primary" id="start">
-        <span>開始${prof.name}訓練</span>
-        <span class="btn-sub">${prof.leadInSec}秒預備 · GO!</span>
-      </button>
     </div>`;
 
     startCoachCanvasLoop();
@@ -3295,7 +3336,6 @@ function render() {
     const proxBtn = document.getElementById('toggleProxBtn');
     if (proxBtn) proxBtn.onclick = toggleProximitySensor;
     wireBaselineControl();
-    document.getElementById('start').onclick = startSession;
 
   } else if (phase === 'set') {
     const isPull = exercise === 'pullup';
