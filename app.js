@@ -64,6 +64,27 @@ function deriveBaseline(allSessions, allOverrides = [], exercise = 'pushup') {
   return baseline;
 }
 
+function baselineHistory(allSessions, allOverrides = [], exercise = 'pushup') {
+  const sessions = ofExercise(allSessions, exercise);
+  const overrides = ofExercise(allOverrides, exercise);
+  const events = [
+    ...sessions.map(session => ({ at: session.startedAt, session })),
+    ...overrides.map(o => ({ at: o.at, override: o })),
+  ].sort((a, b) => a.at - b.at);
+  let baseline = null, streak = 0; const points = [];
+  for (const ev of events) {
+    if (ev.override) { baseline = clamp(ev.override.baseline, 1, 40); streak = 0; continue; }
+    const f = ev.session.sets[0]; if (!f) continue;
+    if (baseline === null) { baseline = f.target; points.push({ at: ev.session.startedAt, baseline }); }
+    if (f.done < f.target) { baseline = clamp(Math.min(baseline, f.done - 1), 1, 40); streak = 0; }
+    else if (f.feedback === 'hard') { baseline = clamp(baseline - 1, 1, 40); streak = 0; }
+    else if (f.target < baseline) streak = 0;
+    else if (f.feedback === 'easy') { baseline = clamp(baseline + 1, 1, 40); streak = 0; }
+    else { streak++; if (streak >= 2) { baseline = clamp(baseline + 1, 1, 40); streak = 0; } }
+    points.push({ at: ev.session.startedAt, baseline });
+  }
+  return points;
+}
 function prescription(allSessions, now = Date.now(), allOverrides = [], exercise = 'pushup') {
   const sessions = ofExercise(allSessions, exercise);
   const overrides = ofExercise(allOverrides, exercise);
@@ -145,7 +166,7 @@ function mergeSessions(existing, incoming) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { EXERCISE_DEFS, ofExercise, estimateCapacity, deriveBaseline, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions, mergeOverrides };
+  module.exports = { EXERCISE_DEFS, ofExercise, estimateCapacity, deriveBaseline, baselineHistory, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions, mergeOverrides };
 }
 
 /* ---------- Browser app ---------- */
@@ -236,6 +257,9 @@ function sound(name) {
 }
 function charSVG() {
   return `<svg viewBox="0 0 320 170" aria-label="做緊掌上壓嘅公仔">
+  <circle cx="272" cy="42" r="26" fill="var(--accent2)" opacity="0.35"/>
+  <circle cx="272" cy="42" r="17" fill="var(--accent2)" opacity="0.55"/>
+  <ellipse id="shadow" cx="168" cy="146" rx="105" ry="7" fill="var(--text)" opacity="0.12"/>
   <line x1="20" y1="142" x2="300" y2="142" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
   <line id="leg" x1="188" y1="92" x2="268" y2="136" stroke="var(--text)" stroke-width="15" stroke-linecap="round"/>
   <line id="body" x1="112" y1="72" x2="196" y2="94" stroke="var(--accent)" stroke-width="24" stroke-linecap="round"/>
@@ -338,10 +362,6 @@ function renderExercisePlaceholder() {
 }
 function render() {
   clearInterval(timer);
-  document.addEventListener('pointerdown', e => {
-  const b = e.target.closest('button');
-  if (b && !b.dataset.f) sound('wood');
-});
 document.querySelectorAll('#tabs button').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   if (view === 'history') return renderHistory();
@@ -351,10 +371,13 @@ document.querySelectorAll('#tabs button').forEach(b =>
     const p = prescription(store.sessions, Date.now(), store.overrides);
     target = p.target;
     plannedSets = 3;
-    app.innerHTML = `${exercisePickerHTML()}<div class="toprow"><span class="muted">掌上壓教練</span>${setPill(1)}</div>${charSVG()}
-      <div class="big">${p.target} 下</div>
-      <div class="center muted">第一 set · 共三 set · 兩秒落，兩秒上</div>
-      <div class="card">${p.reason}</div>
+    const hour = new Date().getHours();
+    const greet = hour < 11 ? '早晨' : hour < 18 ? '午安' : '晚安';
+    app.innerHTML = `<div class="fadein">${exercisePickerHTML()}<div class="toprow"><span class="kicker">${greet} · 掌上壓</span>${setPill(1)}</div>${charSVG()}
+      <div class="hero center"><div class="kicker">今日第一 set</div>
+      <div class="big">${p.target}<small> 下</small></div>
+      <div class="muted">共三 set · 兩秒落，兩秒上</div></div>
+      <div class="card">${p.reason}</div></div>
       ${ofExercise(store.sessions, 'pushup').length ? '' : baselineControlHTML(p.baseline, 'pushup')}
       <button class="primary" id="start">開始</button>
       <p class="muted small center">你只需要撳三個掣：太輕鬆、啱啱好、太辛苦。其他全部由 program 決定。</p>`;
@@ -404,8 +427,11 @@ document.querySelectorAll('#tabs button').forEach(b =>
     const rows = session.sets.map((s, i) =>
       `第 ${i + 1} set：目標 ${s.target}，完成 ${s.done}，${LABEL[s.feedback]}${s.failedRep ? `（第 ${s.failedRep} 下做唔完）` : ''}` +
       (s.restAfterSec ? `，之後休息 ${s.restAfterSec} 秒` : '')).join('<br>');
-    app.innerHTML = `<div class="toprow"><span class="muted">今日完成</span>${setPill(session.sets.length)}</div>${charSVG()}
-      <h1>做得好。</h1>
+    const doneTotal = session.sets.reduce((t, x) => t + x.done, 0);
+    app.innerHTML = `<div class="fadein"><div class="toprow"><span class="kicker">今日完成</span>${setPill(session.sets.length)}</div>${charSVG()}
+      <div class="hero center"><div class="big">${doneTotal}<small> 下</small></div>
+      <div class="muted">今日總共完成，動作冇散嗰種。</div></div>
+      <h1>做得好。</h1></div>
       <div class="card">${rows}<br><br><span class="muted">${reason}</span></div>
       <button class="primary" id="home">返主頁</button>`;
     setChar(0);
@@ -509,6 +535,53 @@ function endSession() {
   phase = 'done'; render();
 }
 
+function infographicHTML(exId) {
+  const mine = ofExercise(store.sessions, exId);
+  if (!mine.length) return '';
+  const points = baselineHistory(store.sessions, store.overrides, exId);
+  const first = points[0].baseline, current = points[points.length - 1].baseline;
+  let total = 0, fb = { easy: 0, right: 0, hard: 0 }, bestSet = 0, bestSession = 0;
+  mine.forEach(s2 => { let t = 0; s2.sets.forEach(x => { total += x.done; t += x.done; fb[x.feedback]++; bestSet = Math.max(bestSet, x.done); }); bestSession = Math.max(bestSession, t); });
+  const sets = fb.easy + fb.right + fb.hard;
+  const rightPct = sets ? Math.round(fb.right / sets * 100) : 0;
+  const days = Math.max(1, Math.round((mine[mine.length - 1].startedAt - mine[0].startedAt) / 86400000));
+  const gap = mine.length > 1 ? (days / (mine.length - 1)).toFixed(1) : '—';
+  const lo = Math.min(...points.map(p2 => p2.baseline)) - 1, hi = Math.max(...points.map(p2 => p2.baseline)) + 1;
+  const W = 320, H = 110, t0 = points[0].at, t1 = Math.max(points[points.length - 1].at, t0 + 1);
+  const X = at => 12 + (at - t0) / (t1 - t0) * (W - 24);
+  const Y = b => H - 14 - (b - lo) / Math.max(1, hi - lo) * (H - 34);
+  let d = `M${X(points[0].at)},${Y(first)}`;
+  points.forEach(p2 => { d += ` L${X(p2.at)},${Y(p2.baseline)}`; });
+  const trained = new Set(mine.map(s2 => new Date(s2.startedAt).toDateString()));
+  let dots = '';
+  for (let i = 34; i >= 0; i--) {
+    const day = new Date(); day.setDate(day.getDate() - i);
+    dots += `<div class="dot${trained.has(day.toDateString()) ? ' on' : ''}"></div>`;
+  }
+  const change = current - first;
+  const insight = change > 0
+    ? `基準由 ${first} 下升到 ${current} 下。唔係某一日爆發，係 ${mine.length} 次慢慢企穩。`
+    : change < 0 ? `基準而家 ${current} 下，program 退咗一步等你企穩，唔係退步，係校準。`
+    : `基準企穩喺 ${current} 下。企穩本身就係進步嘅前半段。`;
+  return `<div class="hero fadein"><div class="kicker">${exerciseName(exId)} · 基準走勢</div>
+    <div class="big" style="text-align:left">${first}<small> 下 → </small>${current}<small> 下</small></div>
+    <div class="insight">${insight}</div>
+    <svg viewBox="0 0 ${W} ${H}"><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${X(points[points.length - 1].at)}" cy="${Y(current)}" r="6" fill="var(--text)"/></svg>
+    <div class="stats">
+      <div class="stat"><div class="n">${mine.length}</div><div class="l">次訓練</div></div>
+      <div class="stat"><div class="n">${total}</div><div class="l">總下數</div></div>
+      <div class="stat"><div class="n">${gap} 日</div><div class="l">平均間隔</div></div>
+    </div>
+    <div class="mix"><div style="width:${sets ? fb.easy / sets * 100 : 0}%;background:var(--easy)"></div><div style="width:${sets ? fb.right / sets * 100 : 0}%;background:var(--right)"></div><div style="width:${sets ? fb.hard / sets * 100 : 0}%;background:var(--hard)"></div></div>
+    <div class="muted small">${sets} set 入面，${rightPct}% 係「啱啱好」——掙扎，但動作冇散。呢個就係有效嗰個位。</div>
+    <div class="dots">${dots}</div>
+    <div class="muted small">最近五星期嘅節奏。著燈嗰日有練，休息日係圖案嘅一部分，唔係缺席。</div>
+    <div class="stats" style="grid-template-columns:1fr 1fr">
+      <div class="stat"><div class="n">${bestSet} 下</div><div class="l">單 set 最高</div></div>
+      <div class="stat"><div class="n">${bestSession} 下</div><div class="l">單次總下數最高</div></div>
+    </div></div>`;
+}
 function renderHistory() {
   if (exercise === 'more') exercise = 'pushup';
   const p = prescription(store.sessions, Date.now(), store.overrides, exercise);
@@ -522,6 +595,7 @@ function renderHistory() {
   }).join('');
   app.innerHTML = `<h1>紀錄</h1>
     ${exercisePickerHTML()}
+    ${infographicHTML(exercise)}
     <div class="card">${exerciseName(exercise)}共 ${mine.length} 次訓練，目前基準 ${p.baseline} 下。<br>
     <span class="muted">原始紀錄完整保存；基準係由紀錄推算出嚟，刪走一次訓練之後會重新推算。你亦可以隨時自己改基準。</span></div>
     ${baselineControlHTML(p.baseline, exercise)}
@@ -586,6 +660,10 @@ function renderBackup() {
   };
 }
 
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('button');
+  if (b && !b.dataset.f) sound('wood');
+});
 document.addEventListener('pointerdown', e => {
   const b = e.target.closest('button');
   if (b && !b.dataset.f) sound('wood');
