@@ -244,10 +244,16 @@ function sound(name, rep = 0, isLast = false) {
       // set itself becomes a little melody that resolves on the last rep.
       const scale = [262, 294, 330, 392, 440, 523, 587, 659, 784, 880, 1047, 1175, 1319, 1568, 1760];
       const base = scale[Math.min(rep, scale.length - 2)];
-      if (name === 'repDown') { pluck(base, 0); partial(base * 2, 0, 0.35, 0.08); }
-      else {
-        pluck(base * 1.5, 0); partial(base * 3, 0, 0.4, 0.09);
-        if (isLast) { pluck(base * 2, 0.12); partial(base * 4, 0.12, 0.7, 0.1); }
+      // Marimba: wooden bar strike, fundamental plus bright 4x partial
+      // and a short mallet noise. Down = main note, up = a fifth higher.
+      const note = name === 'repDown' ? base : base * 1.5;
+      partial(note, 0, 0.55, 0.34);
+      partial(note * 4, 0, 0.18, 0.11);
+      sNoise(0, 0.03, 2400, 1, 0.07);
+      if (name === 'repUp' && isLast) {
+        partial(base * 2, 0.13, 0.8, 0.3);
+        partial(base * 8, 0.13, 0.25, 0.09);
+        sNoise(0.13, 0.03, 2800, 1, 0.06);
       }
     }
     else if (name === 'easy') [523, 659, 784].forEach((f, i) => pluck(f, i * 0.11));
