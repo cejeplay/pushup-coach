@@ -17,3 +17,4 @@ textarea{width:100%;min-height:150px;font:inherit;color:var(--text);background:v
 h1{font-size:27px;margin:4px 0 12px}h2{font-size:21px;margin:18px 0 8px}.small{font-size:14px}
 </style>
 .toprow{display:flex;justify-content:space-between;align-items:center;gap:12px}.setpill{background:var(--accent);color:var(--on-accent);font-weight:850;border-radius:999px;padding:7px 14px;font-size:17px;white-space:nowrap}
+.exercises{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;margin-bottom:14px;scrollbar-width:none}.exercises::-webkit-scrollbar{display:none}.exercises button{flex:0 0 auto;border-radius:999px;padding:10px 18px;font-weight:700}.exercises button.active{background:var(--accent);color:var(--on-accent);border-color:transparent}
