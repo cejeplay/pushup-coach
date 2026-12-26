@@ -248,7 +248,8 @@ function render() {
     }, 1000);
   } else if (phase === 'done') {
     const rows = session.sets.map((s, i) =>
-      `第 ${i + 1} set：目標 ${s.target}，完成 ${s.done}，${LABEL[s.feedback]}${s.failedRep ? `（第 ${s.failedRep} 下做唔完）` : ''}`).join('<br>');
+      `第 ${i + 1} set：目標 ${s.target}，完成 ${s.done}，${LABEL[s.feedback]}${s.failedRep ? `（第 ${s.failedRep} 下做唔完）` : ''}` +
+      (s.restAfterSec ? `，之後休息 ${s.restAfterSec} 秒` : '')).join('<br>');
     app.innerHTML = `<div class="toprow"><span class="muted">今日完成</span>${setPill(session.sets.length)}</div>${charSVG()}
       <h1>做得好。</h1>
       <div class="card">${rows}<br><br><span class="muted">${reason}</span></div>
@@ -353,7 +354,8 @@ function renderHistory() {
   const p = prescription(store.sessions);
   const items = [...store.sessions].reverse().map(s => {
     const rows = s.sets.map((x, i) =>
-      `第 ${i + 1} set：${x.done}/${x.target} 下，${LABEL[x.feedback]}`).join('<br>');
+      `第 ${i + 1} set：${x.done}/${x.target} 下，${LABEL[x.feedback]}` +
+      (x.restAfterSec ? `，之後休息 ${x.restAfterSec} 秒` : '')).join('<br>');
     return `<div class="session"><b>${fmtDate(s.startedAt)}</b><br>${rows}<br>
       <button data-del="${s.id}">刪除呢次紀錄</button></div>`;
   }).join('');
