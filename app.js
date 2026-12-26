@@ -135,6 +135,7 @@ if (typeof module !== 'undefined' && module.exports) {
 if (typeof document !== 'undefined') {
 const app = document.getElementById('app');
 let view = 'home';
+let exercise = 'pushup';
 let store = loadStore();
 let session = null;      // current session being performed
 let phase = 'home';      // home | set | feedback | rest | done
@@ -226,17 +227,59 @@ function wireBaselineControl() {
     saveStore(); render();
   };
 }
+const EXERCISES = [
+  { id: 'pushup', name: '掌上壓' },
+  { id: 'pullup', name: '引體上升' },
+  { id: 'more', name: '更多運動' },
+];
+function exercisePickerHTML() {
+  return `<div class="exercises" role="tablist" aria-label="選擇運動">` +
+    EXERCISES.map(e => `<button role="tab" data-exercise="${e.id}" class="${exercise === e.id ? 'active' : ''}">${e.name}</button>`).join('') +
+    `</div>`;
+}
+function wireExercisePicker() {
+  app.querySelectorAll('[data-exercise]').forEach(b => b.onclick = () => {
+    exercise = b.dataset.exercise; phase = 'home'; render();
+  });
+}
+function pullupSVG() {
+  return `<svg viewBox="0 0 320 190" aria-label="吊喺單槓上面嘅公仔">
+  <line x1="35" y1="28" x2="285" y2="28" stroke="var(--text)" stroke-width="9" stroke-linecap="round"/>
+  <line x1="128" y1="28" x2="140" y2="78" stroke="var(--text)" stroke-width="13" stroke-linecap="round"/>
+  <line x1="192" y1="28" x2="180" y2="78" stroke="var(--text)" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="160" cy="70" r="23" fill="var(--surface)" stroke="var(--text)" stroke-width="5"/>
+  <circle cx="152" cy="70" r="3.5" fill="var(--text)"/>
+  <path d="M144 82 Q152 87 160 82" fill="none" stroke="var(--text)" stroke-width="3" stroke-linecap="round"/>
+  <line x1="160" y1="92" x2="160" y2="138" stroke="var(--accent)" stroke-width="24" stroke-linecap="round"/>
+  <line x1="160" y1="138" x2="142" y2="178" stroke="var(--text)" stroke-width="14" stroke-linecap="round"/>
+  <line x1="160" y1="138" x2="178" y2="178" stroke="var(--text)" stroke-width="14" stroke-linecap="round"/></svg>`;
+}
+function renderExercisePlaceholder() {
+  const isPullup = exercise === 'pullup';
+  app.innerHTML = `${exercisePickerHTML()}
+    ${isPullup ? pullupSVG() : charSVG()}
+    <h1 class="center">${isPullup ? '引體上升' : '更多運動'}</h1>
+    <div class="center"><span class="setpill">Working in progress</span></div>
+    <div class="card">${isPullup
+      ? '呢一版未做住。設計方向已經定咗：同掌上壓一樣，公仔跟住節奏 bar 上落，只撳三個掣，理想三 set、最多四 set。唔同嘅係，引體上升三下太輕鬆唔代表做到第四下，所以升級會先縮短休息，或者加一 set 少下數嘅過渡，唔會直接加一下。'
+      : '將來第三、第四種運動會加喺上面嗰行，撳邊種就入邊種，每種運動有自己嘅公仔、節奏、基準同紀錄，互不干擾。'}</div>
+    <button class="primary" id="backPushup">返去掌上壓</button>`;
+  if (!isPullup) setChar(0);
+  wireExercisePicker();
+  document.getElementById('backPushup').onclick = () => { exercise = 'pushup'; render(); };
+}
 function render() {
   clearInterval(timer);
   document.querySelectorAll('#tabs button').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   if (view === 'history') return renderHistory();
   if (view === 'backup') return renderBackup();
+  if (phase === 'home' && exercise !== 'pushup') return renderExercisePlaceholder();
   if (phase === 'home') {
     const p = prescription(store.sessions, Date.now(), store.overrides);
     target = p.target;
     plannedSets = 3;
-    app.innerHTML = `<div class="toprow"><span class="muted">掌上壓教練</span>${setPill(1)}</div>${charSVG()}
+    app.innerHTML = `${exercisePickerHTML()}<div class="toprow"><span class="muted">掌上壓教練</span>${setPill(1)}</div>${charSVG()}
       <div class="big">${p.target} 下</div>
       <div class="center muted">第一 set · 共三 set · 兩秒落，兩秒上</div>
       <div class="card">${p.reason}</div>
@@ -244,6 +287,7 @@ function render() {
       <button class="primary" id="start">開始</button>
       <p class="muted small center">你只需要撳三個掣：太輕鬆、啱啱好、太辛苦。其他全部由 program 決定。</p>`;
     setChar(0);
+    wireExercisePicker();
     wireBaselineControl();
     document.getElementById('start').onclick = startSession;
   } else if (phase === 'set') {
