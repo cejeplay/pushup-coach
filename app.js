@@ -1,0 +1,404 @@
+'use strict';
+/* Push-up Coach v1
+   Raw facts are stored completely. Estimates and prescriptions are derived
+   from those facts, so a future algorithm can replay the same history. */
+const STORAGE_KEY = 'pushupCoach.v1';
+const ALGORITHM_VERSION = 1;
+const TEMPO = { down: 2, up: 2 };
+const FATIGUE = [1, 0.92, 0.85, 0.8];
+
+function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+
+function estimateCapacity(sessions) {
+  let estimate = null;
+  for (const session of sessions) {
+    session.sets.forEach((set, i) => {
+      let implied, weight;
+      if (set.feedback === 'easy') { implied = set.done + 3; weight = 0.25; }
+      else if (set.feedback === 'right') { implied = set.done + 1.5; weight = 0.45; }
+      else if (set.done < set.target) { implied = set.done; weight = 0.85; }
+      else { implied = set.done; weight = 0.6; }
+      const fresh = implied / (FATIGUE[i] || 0.8);
+      if (estimate === null) estimate = fresh;
+      else {
+        const delta = clamp(weight * (fresh - estimate), -2, 2);
+        estimate += delta;
+      }
+    });
+  }
+  return estimate;
+}
+
+function prescription(sessions, now = Date.now()) {
+  if (!sessions.length) {
+    return { target: 5, baseline: 5, capacity: null,
+      reason: '第一次係校準，由五下開始。做完之後撳三個掣其中一個，program 會慢慢學你嘅水平。' };
+  }
+  const capacity = estimateCapacity(sessions);
+  let baseline = clamp(Math.round(capacity - 2), 1, 15);
+  // Conservative progression: baseline rises at most 1 rep per session,
+  // measured against the highest recent first-set target. Drops are uncapped.
+  const recentFirst = Math.max(...sessions.slice(-2).map(s => s.sets[0] ? s.sets[0].target : 1));
+  baseline = Math.min(baseline, recentFirst + 1);
+  const last = sessions[sessions.length - 1];
+  const hours = Math.max(0, (now - last.endedAt) / 3600000);
+  let factor, restText;
+  if (hours < 36) { factor = 0.7; restText = '距離上次唔夠三十六小時，今日輕量啲，俾肌肉恢復'; }
+  else if (hours < 60) { factor = 0.9; restText = '休息咗大約兩日，用基準嘅九成'; }
+  else if (hours <= 96) { factor = 1; restText = '休息咗兩至四日，係理想窗口，用足基準'; }
+  else if (hours <= 168) { factor = 0.95; restText = '隔咗幾日，身體有少少生疏，用基準嘅九成半'; }
+  else if (hours <= 336) { factor = 0.85; restText = '隔咗一至兩個星期，先用基準嘅八成半熱返身'; }
+  else { factor = 0.75; restText = '隔咗兩個星期以上，重新校準，用基準嘅七成半'; }
+  const target = clamp(Math.round(baseline * factor), 1, 15);
+  return { target, baseline, capacity,
+    reason: `你嘅基準係 ${baseline} 下。${restText}，所以今日第一 set ${target} 下。` };
+}
+
+function nextSetAdjustment(target, done, feedback) {
+  if (feedback === 'easy') return { next: target + 2, rest: 75,
+    reason: '上一 set 太輕鬆，所以下一 set 加兩下，休息七十五秒。' };
+  if (feedback === 'right') return { next: Math.max(1, target - 1), rest: 90,
+    reason: '上一 set 啱啱好，考慮疲勞累積，下一 set 減一下，休息九十秒。' };
+  if (done < target) return { next: Math.max(1, done - 1), rest: 150,
+    reason: `你完成咗 ${done} 下，下一 set 降到完成數以下，休息兩分半鐘，用完美動作完成。` };
+  return { next: Math.max(1, Math.ceil(target * 0.75)), rest: 120,
+    reason: '上一 set 做得完但動作開始散，下一 set 明顯減量，休息兩分鐘。' };
+}
+
+function checksum(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+function encodeBackup(sessions) {
+  const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), sessions });
+  const bytes = new TextEncoder().encode(payload);
+  let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
+  const code = btoa(bin);
+  const p = prescription(sessions);
+  return ['掌上壓備份', `日期：${new Date().toISOString().slice(0, 10)}`,
+    `訓練紀錄：${sessions.length} 次`, `目前基準：${p.baseline} 下`,
+    '--- 以下唔好修改 ---', `PUSHUP1.${code}`, `校驗碼：${checksum(code)}`, '--- 備份完 ---'].join('\n');
+}
+function decodeBackup(text) {
+  const m = String(text).match(/PUSHUP1\.([A-Za-z0-9+/=]+)/);
+  if (!m) throw new Error('搵唔到備份數據，請貼上完整備份文字。');
+  const c = String(text).match(/校驗碼：([0-9A-Fa-f]{8})/);
+  if (c && c[1].toUpperCase() !== checksum(m[1])) throw new Error('校驗碼唔啱，段文字可能貼漏或者改過。');
+  const bin = atob(m[1]);
+  const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+  const data = JSON.parse(new TextDecoder().decode(bytes));
+  if (!data || !Array.isArray(data.sessions)) throw new Error('備份格式唔啱。');
+  return data.sessions;
+}
+function mergeSessions(existing, incoming) {
+  const byId = new Map(existing.map(s => [s.id, s]));
+  let added = 0;
+  for (const s of incoming) if (s && s.id && !byId.has(s.id)) { byId.set(s.id, s); added++; }
+  return { sessions: [...byId.values()].sort((a, b) => a.startedAt - b.startedAt), added };
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { estimateCapacity, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions };
+}
+
+/* ---------- Browser app ---------- */
+if (typeof document !== 'undefined') {
+const app = document.getElementById('app');
+let view = 'home';
+let store = loadStore();
+let session = null;      // current session being performed
+let phase = 'home';      // home | set | feedback | rest | done
+let setIndex = 0, target = 5, nextTarget = 5, restSec = 90, reason = '';
+let timer = null, startAt = 0, lastSeg = -99, audio = null, lastUndoable = null;
+
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) { const d = JSON.parse(raw); if (Array.isArray(d.sessions)) return d; }
+  } catch (e) { /* storage unavailable: run without persistence */ }
+  return { version: 1, sessions: [] };
+}
+function saveStore() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); } catch (e) {}
+}
+function beep(freq) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.18);
+    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.2);
+  } catch (e) {}
+}
+function charSVG() {
+  return `<svg viewBox="0 0 320 170" aria-label="做緊掌上壓嘅公仔">
+  <line x1="20" y1="142" x2="300" y2="142" stroke="var(--border)" stroke-width="4" stroke-linecap="round"/>
+  <line id="leg" x1="188" y1="92" x2="268" y2="136" stroke="var(--text)" stroke-width="15" stroke-linecap="round"/>
+  <line id="body" x1="112" y1="72" x2="196" y2="94" stroke="var(--accent)" stroke-width="24" stroke-linecap="round"/>
+  <line id="arm1" x1="112" y1="72" x2="88" y2="104" stroke="var(--text)" stroke-width="13" stroke-linecap="round"/>
+  <line id="arm2" x1="88" y1="104" x2="102" y2="140" stroke="var(--text)" stroke-width="13" stroke-linecap="round"/>
+  <circle id="head" cx="80" cy="56" r="24" fill="var(--surface)" stroke="var(--text)" stroke-width="5"/>
+  <path id="hair" d="M58 48 Q80 24 104 46" fill="none" stroke="var(--text)" stroke-width="7" stroke-linecap="round"/>
+  <circle id="eye" cx="72" cy="56" r="3.5" fill="var(--text)"/>
+  <path id="mouth" d="M64 68 Q72 73 80 68" fill="none" stroke="var(--text)" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="102" cy="140" r="7" fill="var(--text)"/>
+  <path d="M258 136 L282 142" stroke="var(--text)" stroke-width="10" stroke-linecap="round"/></svg>`;
+}
+function setChar(d) {
+  const head = document.getElementById('head'); if (!head) return;
+  const sx = 112 - 8*d, sy = 72 + 36*d, hx = 188 - 4*d, hy = 92 + 24*d;
+  const body = document.getElementById('body'), leg = document.getElementById('leg');
+  const a1 = document.getElementById('arm1'), a2 = document.getElementById('arm2');
+  body.setAttribute('x1', sx); body.setAttribute('y1', sy);
+  body.setAttribute('x2', hx); body.setAttribute('y2', hy);
+  leg.setAttribute('x1', hx); leg.setAttribute('y1', hy);
+  const ex = 88 - 26*d, ey = 104 + 14*d;
+  a1.setAttribute('x1', sx); a1.setAttribute('y1', sy);
+  a1.setAttribute('x2', ex); a1.setAttribute('y2', ey);
+  a2.setAttribute('x1', ex); a2.setAttribute('y1', ey);
+  const cx = 80 - 8*d, cy = 56 + 36*d;
+  head.setAttribute('cx', cx); head.setAttribute('cy', cy);
+  document.getElementById('hair').setAttribute('d', `M${cx-22} ${cy-8} Q${cx} ${cy-32} ${cx+24} ${cy-10}`);
+  const eye = document.getElementById('eye');
+  eye.setAttribute('cx', cx - 8); eye.setAttribute('cy', cy);
+  document.getElementById('mouth').setAttribute('d',
+    d > 0.75 ? `M${cx-16} ${cy+14} Q${cx-8} ${cy+9} ${cx} ${cy+14}`
+             : `M${cx-16} ${cy+12} Q${cx-8} ${cy+17} ${cx} ${cy+12}`);
+}
+const LABEL = { easy: '太輕鬆', right: '啱啱好', hard: '太辛苦' };
+function fmtDate(ts) {
+  return new Date(ts).toLocaleString('zh-Hant', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function render() {
+  clearInterval(timer);
+  document.querySelectorAll('#tabs button').forEach(b =>
+    b.classList.toggle('active', b.dataset.view === view));
+  if (view === 'history') return renderHistory();
+  if (view === 'backup') return renderBackup();
+  if (phase === 'home') {
+    const p = prescription(store.sessions);
+    target = p.target;
+    app.innerHTML = `<div class="muted">掌上壓教練</div>${charSVG()}
+      <div class="big">${p.target} 下</div>
+      <div class="center muted">第一 set · 共三 set · 兩秒落，兩秒上</div>
+      <div class="card">${p.reason}</div>
+      <button class="primary" id="start">開始</button>
+      <p class="muted small center">你只需要撳三個掣：太輕鬆、啱啱好、太辛苦。其他全部由 program 決定。</p>`;
+    setChar(0);
+    document.getElementById('start').onclick = startSession;
+  } else if (phase === 'set') {
+    let blocks = '';
+    for (let i = 0; i < target * 2; i++)
+      blocks += `<div class="block ${i % 2 ? 'up' : 'down'}" id="b${i}">${i % 2 ? '推' : '落'}</div>`;
+    app.innerHTML = `<div class="muted">第 ${setIndex + 1} set · 目標 ${target} 下</div>${charSVG()}
+      <div class="big" id="rep">準備</div>
+      <div class="center muted" id="phaseLabel">第一條 bar 嚟緊</div>
+      <div class="lane"><div class="line"></div>${blocks}</div>
+      <button id="hard" style="width:100%">太辛苦，做唔完呢下</button>`;
+    setChar(0);
+    document.getElementById('hard').onclick = midHard;
+    runLane();
+  } else if (phase === 'feedback') {
+    app.innerHTML = `<div class="muted">第 ${setIndex + 1} set 完成 · ${target} 下</div>${charSVG()}
+      <h1>感覺點？</h1>
+      <div class="row"><button data-f="easy">太輕鬆</button><button data-f="right">啱啱好</button><button data-f="hard">太辛苦</button></div>
+      <div class="card muted">太輕鬆：仲做到三下以上，動作完美<br>啱啱好：好掙扎，但動作冇散<br>太辛苦：動作開始散</div>`;
+    setChar(0);
+    app.querySelectorAll('[data-f]').forEach(b => b.onclick = () => finishSet(b.dataset.f, target));
+  } else if (phase === 'rest') {
+    app.innerHTML = `<div class="muted">休息中</div>${charSVG()}
+      <div class="big" id="rest">${restSec}</div>
+      <div class="card">下一 set：<b>${nextTarget} 下</b><br><span class="muted">${reason}</span></div>
+      ${lastUndoable ? '<button id="undo" style="width:100%">撳錯咗？撤銷上一個選擇</button>' : ''}`;
+    setChar(0);
+    const undoBtn = document.getElementById('undo');
+    if (undoBtn) undoBtn.onclick = undo;
+    let left = restSec;
+    timer = setInterval(() => {
+      left--;
+      const el = document.getElementById('rest');
+      if (el) el.textContent = Math.max(left, 0);
+      if (left === 5) beep(660);
+      if (left <= 0) {
+        clearInterval(timer);
+        setIndex++; target = nextTarget; phase = 'set'; render();
+      }
+    }, 1000);
+  } else if (phase === 'done') {
+    const rows = session.sets.map((s, i) =>
+      `第 ${i + 1} set：目標 ${s.target}，完成 ${s.done}，${LABEL[s.feedback]}${s.failedRep ? `（第 ${s.failedRep} 下做唔完）` : ''}`).join('<br>');
+    app.innerHTML = `<div class="muted">今日完成</div>${charSVG()}
+      <h1>做得好。</h1>
+      <div class="card">${rows}<br><br><span class="muted">${reason}</span></div>
+      <button class="primary" id="home">返主頁</button>`;
+    setChar(0);
+    document.getElementById('home').onclick = () => { phase = 'home'; render(); };
+  }
+}
+
+function startSession() {
+  beep(660);
+  const p = prescription(store.sessions);
+  target = p.target; setIndex = 0;
+  session = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    startedAt: Date.now(), endedAt: null, exercise: 'pushup',
+    tempo: { ...TEMPO }, algorithmVersion: ALGORITHM_VERSION,
+    prescriptionReason: p.reason, sets: [] };
+  phase = 'set';
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+  render();
+}
+function elapsed() { return (Date.now() - startAt) / 1000; }
+function completedReps() {
+  return clamp(Math.floor((elapsed() - 2) / 4), 0, target);
+}
+function runLane() {
+  startAt = Date.now(); lastSeg = -99;
+  timer = setInterval(() => {
+    const t = elapsed(), total = 2 + target * 4;
+    if (t >= total) {
+      clearInterval(timer); beep(880); phase = 'feedback'; render(); return;
+    }
+    for (let i = 0; i < target * 2; i++) {
+      const el = document.getElementById('b' + i); if (!el) continue;
+      const x = 50 + (2 + i * 2 - t) * 23;
+      el.style.left = x + '%';
+      el.style.opacity = (x < -48 || x > 104) ? '0' : '1';
+    }
+    const seg = Math.floor((t - 2) / 2);
+    const repEl = document.getElementById('rep'), ph = document.getElementById('phaseLabel');
+    if (!repEl) { clearInterval(timer); return; }
+    if (seg < 0) { repEl.textContent = '準備'; ph.textContent = '第一條 bar 嚟緊'; setChar(0); }
+    else {
+      const frac = ((t - 2) % 2) / 2;
+      setChar(seg % 2 ? 1 - frac : frac);
+      repEl.textContent = Math.floor(seg / 2) + 1;
+      ph.textContent = seg % 2 ? '推上嚟' : '落去';
+      if (seg !== lastSeg) { lastSeg = seg; beep(seg % 2 ? 587 : 392); }
+    }
+  }, 30);
+}
+function finishSet(feedback, done) {
+  const failedRep = done < target ? done + 1 : null;
+  session.sets.push({ target, done, feedback, failedRep,
+    tempo: { ...TEMPO }, recordedAt: Date.now() });
+  lastUndoable = done === target ? { setIndex, target } : null;
+  const failures = session.sets.filter(s => s.done < s.target).length;
+  const earlyStop = done < target && done < target / 2;
+  const allEasy = session.sets.length === 3 && session.sets.every(s => s.feedback === 'easy');
+  if (earlyStop || failures >= 2) {
+    reason = earlyStop
+      ? '今日好早就做唔完，狀態可能唔對路。今日到此為止，休息兩至三日再嚟。'
+      : '今日已經第二次做唔完，刺激已經夠。今日到此為止，休息兩至三日再嚟。';
+    return endSession();
+  }
+  if (setIndex >= 3 || (setIndex === 2 && !allEasy)) {
+    reason = 'Program 會用呢幾次回饋修正你嘅估計能力，再決定下一次第一 set。建議休息兩至三日。';
+    return endSession();
+  }
+  const adj = nextSetAdjustment(target, done, feedback);
+  if (setIndex === 2 && allEasy) {
+    nextTarget = Math.max(1, Math.ceil(target * 0.6));
+    restSec = 90;
+    reason = '頭三 set 全部太輕鬆，加第四 set 做過渡，之後摺返做三 set。';
+  } else {
+    nextTarget = adj.next; restSec = adj.rest; reason = adj.reason;
+  }
+  session.sets[session.sets.length - 1].restAfterSec = restSec;
+  phase = 'rest'; render();
+}
+function midHard() {
+  const done = completedReps();
+  clearInterval(timer);
+  finishSet('hard', done);
+}
+function undo() {
+  if (!lastUndoable) return;
+  session.sets.pop();
+  setIndex = lastUndoable.setIndex; target = lastUndoable.target;
+  lastUndoable = null; phase = 'feedback'; render();
+}
+function endSession() {
+  session.endedAt = Date.now();
+  store.sessions.push(session);
+  store.sessions.sort((a, b) => a.startedAt - b.startedAt);
+  saveStore();
+  phase = 'done'; render();
+}
+
+function renderHistory() {
+  const p = prescription(store.sessions);
+  const items = [...store.sessions].reverse().map(s => {
+    const rows = s.sets.map((x, i) =>
+      `第 ${i + 1} set：${x.done}/${x.target} 下，${LABEL[x.feedback]}`).join('<br>');
+    return `<div class="session"><b>${fmtDate(s.startedAt)}</b><br>${rows}<br>
+      <button data-del="${s.id}">刪除呢次紀錄</button></div>`;
+  }).join('');
+  app.innerHTML = `<h1>紀錄</h1>
+    <div class="card">共 ${store.sessions.length} 次訓練，目前基準 ${p.baseline} 下。<br>
+    <span class="muted">原始紀錄完整保存；基準係由紀錄推算出嚟，刪走一次訓練之後會重新推算。</span></div>
+    ${items || '<p class="muted">未有紀錄。完成第一次訓練之後，呢度會出現。</p>'}`;
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    const s = store.sessions.find(x => x.id === b.dataset.del);
+    if (confirm(`刪除 ${fmtDate(s.startedAt)} 呢次紀錄？刪除之後基準會重新推算。`)) {
+      store.sessions = store.sessions.filter(x => x.id !== s.id);
+      saveStore(); render();
+    }
+  });
+}
+
+function renderBackup() {
+  app.innerHTML = `<h1>備份</h1>
+    <p class="muted">成個備份就係一段文字。存入備忘錄、寄俾自己，或者下載做文字檔都得。恢復嗰陣貼返入嚟就得。</p>
+    <h2>匯出</h2>
+    <textarea id="exportText" readonly>${encodeBackup(store.sessions)}</textarea>
+    <div class="row" style="margin-top:10px">
+      <button id="copy">複製備份文字</button>
+      <button id="download">下載文字檔</button>
+    </div>
+    <h2>恢復</h2>
+    <textarea id="importText" placeholder="將備份文字貼喺呢度"></textarea>
+    <div id="importMsg" class="card muted">貼上之後撳「檢查備份」，program 會先俾你睇預覽，確認先寫入。</div>
+    <button class="primary" id="check">檢查備份</button>`;
+  document.getElementById('copy').onclick = async () => {
+    const t = document.getElementById('exportText');
+    t.select();
+    try { await navigator.clipboard.writeText(t.value); alert('已複製。'); }
+    catch (e) { document.execCommand('copy'); alert('已複製。'); }
+  };
+  document.getElementById('download').onclick = () => {
+    const blob = new Blob([document.getElementById('exportText').value], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `pushup-backup-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click(); URL.revokeObjectURL(a.href);
+  };
+  document.getElementById('check').onclick = () => {
+    const msg = document.getElementById('importMsg');
+    try {
+      const incoming = decodeBackup(document.getElementById('importText').value);
+      const merged = mergeSessions(store.sessions, incoming);
+      const last = incoming[incoming.length - 1];
+      msg.innerHTML = `呢份備份有 ${incoming.length} 次紀錄${last ? `，去到 ${fmtDate(last.startedAt)}` : ''}。` +
+        `合併之後會新增 ${merged.added} 次，總共 ${merged.sessions.length} 次，唔會覆蓋現有紀錄。` +
+        `<br><button id="confirmImport" style="margin-top:10px">確認合併</button>`;
+      document.getElementById('confirmImport').onclick = () => {
+        store.sessions = merged.sessions; saveStore();
+        alert('恢復完成。'); view = 'history'; render();
+      };
+    } catch (e) { msg.textContent = e.message; }
+  };
+}
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+  if (phase === 'set' || phase === 'rest') return; // don't leave mid-session
+  view = b.dataset.view; render();
+});
+render();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+}
