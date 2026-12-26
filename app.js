@@ -91,35 +91,33 @@ function prescription(allSessions, now = Date.now(), allOverrides = [], exercise
   if (!sessions.length) {
     const baseline = deriveBaseline(allSessions, allOverrides, exercise);
     return { target: baseline, baseline, capacity: null,
-      reason: overrides.length
-        ? `你將基準 set 做 ${baseline} 下，今日第一 set 就由 ${baseline} 下開始。做完撳三個掣，program 會由呢度繼續適應你。`
-        : '第一次係校準，預設由五下開始。你亦可以喺下面自己 set 一個基準，例如你平時做到三十下，就 set 三十。' };
+      reason: `基準 ${baseline} 下` };
   }
   const capacity = estimateCapacity(sessions);
   const baseline = deriveBaseline(allSessions, allOverrides, exercise);
   const last = sessions[sessions.length - 1];
   const hours = Math.max(0, (now - last.endedAt) / 3600000);
   let factor, restText;
-  if (hours < 36) { factor = 0.7; restText = '距離上次唔夠三十六小時，今日輕量啲，俾肌肉恢復'; }
-  else if (hours < 48) { factor = 0.9; restText = '休息咗一日幾，用基準嘅九成'; }
-  else if (hours <= 96) { factor = 1; restText = '休息咗兩至四日，係理想窗口，用足基準'; }
-  else if (hours <= 168) { factor = 0.95; restText = '隔咗幾日，身體有少少生疏，用基準嘅九成半'; }
-  else if (hours <= 336) { factor = 0.85; restText = '隔咗一至兩個星期，先用基準嘅八成半熱返身'; }
-  else { factor = 0.75; restText = '隔咗兩個星期以上，重新校準，用基準嘅七成半'; }
+  if (hours < 36) { factor = 0.7; restText = '輕量日'; }
+  else if (hours < 48) { factor = 0.9; restText = '休息一日幾'; }
+  else if (hours <= 96) { factor = 1; restText = '休息兩至四日'; }
+  else if (hours <= 168) { factor = 0.95; restText = '隔咗幾日'; }
+  else if (hours <= 336) { factor = 0.85; restText = '隔咗一至兩星期'; }
+  else { factor = 0.75; restText = '隔咗兩星期以上'; }
   const target = clamp(Math.round(baseline * factor), 1, 40);
   return { target, baseline, capacity,
-    reason: `你嘅基準係 ${baseline} 下。${restText}，所以今日第一 set ${target} 下。` };
+    reason: `基準 ${baseline} 下 · ${restText}` };
 }
 
 function nextSetAdjustment(target, done, feedback) {
   if (feedback === 'easy') return { next: target + 2, rest: 75,
-    reason: '上一 set 太輕鬆，所以下一 set 加兩下，休息七十五秒。' };
+    reason: '太輕鬆 · +2 下' };
   if (feedback === 'right') return { next: Math.max(1, target - 1), rest: 90,
-    reason: '上一 set 啱啱好，考慮疲勞累積，下一 set 減一下，休息九十秒。' };
+    reason: '啱啱好 · −1 下' };
   if (done < target) return { next: Math.max(1, done - 1), rest: 150,
-    reason: `你完成咗 ${done} 下，下一 set 降到完成數以下，休息兩分半鐘，用完美動作完成。` };
+    reason: `完成 ${done} 下` };
   return { next: Math.max(1, Math.ceil(target * 0.75)), rest: 120,
-    reason: '上一 set 做得完但動作開始散，下一 set 明顯減量，休息兩分鐘。' };
+    reason: '太辛苦 · 減量' };
 }
 
 function checksum(text) {
@@ -176,7 +174,7 @@ let view = 'home';
 let exercise = 'pushup';
 let store = loadStore();
 let session = null;      // current session being performed
-let phase = 'home';      // home | set | feedback | rest | done
+let phase = 'cards';     // cards | home | set | feedback | rest | done
 let setIndex = 0, plannedSets = 3, target = 5, nextTarget = 5, restSec = 90, reason = '';
 let timer = null, startAt = 0, lastSeg = -99, audio = null, lastUndoable = null;
 
@@ -318,7 +316,6 @@ function fmtDate(ts) {
 
 function baselineControlHTML(current, exId = exercise) {
   return `<div class="card"><b>${exerciseName(exId)}基準：<span id="baseVal">${current}</span> 下</b>
-    <div class="muted small">基準即係你新鮮狀態下，第一 set 做幾多下會啱啱好。你隨時可以改，program 之後會由新基準繼續適應你。</div>
     <div class="row" style="margin-top:10px">
       <button data-base="-5">−5</button><button data-base="-1">−1</button>
       <button data-base="1">+1</button><button data-base="5">+5</button>
@@ -367,13 +364,10 @@ function renderExercisePlaceholder() {
     ${isPullup ? pullupSVG() : charSVG()}
     <h1 class="center">${isPullup ? '引體上升' : '更多運動'}</h1>
     <div class="center"><span class="setpill">Working in progress</span></div>
-    <div class="card">${isPullup
-      ? '呢一版未做住。設計方向已經定咗：同掌上壓一樣，公仔跟住節奏 bar 上落，只撳三個掣，理想三 set、最多四 set。唔同嘅係，引體上升三下太輕鬆唔代表做到第四下，所以升級會先縮短休息，或者加一 set 少下數嘅過渡，唔會直接加一下。'
-      : '將來第三、第四種運動會加喺上面嗰行，撳邊種就入邊種，每種運動有自己嘅公仔、節奏、基準同紀錄，互不干擾。'}</div>
-    <button class="primary" id="backPushup">返去掌上壓</button>`;
+    <button class="primary" id="backPushup">返去</button>`;
   if (!isPullup) setChar(0);
   wireExercisePicker();
-  document.getElementById('backPushup').onclick = () => { exercise = 'pushup'; render(); };
+  document.getElementById('backPushup').onclick = () => { phase = 'cards'; render(); };
 }
 function render() {
   clearInterval(timer);
@@ -388,16 +382,14 @@ document.querySelectorAll('#tabs button').forEach(b =>
     plannedSets = 3;
     const hour = new Date().getHours();
     const greet = hour < 11 ? '早晨' : hour < 18 ? '午安' : '晚安';
-    app.innerHTML = `<div class="fadein">${exercisePickerHTML()}<div class="toprow"><span class="kicker">${greet} · 掌上壓</span>${setPill(1)}</div>${charSVG()}
+    app.innerHTML = `<div class="fadein"><button id="backCards" style="margin-bottom:14px">‹ 全部運動</button><div class="toprow"><span class="kicker">${greet} · 掌上壓</span>${setPill(1)}</div>${charSVG()}
       <div class="hero center"><div class="kicker">今日第一 set</div>
       <div class="big">${p.target}<small> 下</small></div>
       <div class="muted">共三 set · 兩秒落，兩秒上</div></div>
-      <div class="card">${p.reason}</div></div>
-      ${ofExercise(store.sessions, 'pushup').length ? '' : baselineControlHTML(p.baseline, 'pushup')}
-      <button class="primary" id="start">開始</button>
-      <p class="muted small center">你只需要撳三個掣：太輕鬆、啱啱好、太辛苦。其他全部由 program 決定。</p>`;
+        ${ofExercise(store.sessions, 'pushup').length ? '' : baselineControlHTML(p.baseline, 'pushup')}
+      <button class="primary" id="start">開始</button>`;
     setChar(0);
-    wireExercisePicker();
+    document.getElementById('backCards').onclick = () => { phase = 'cards'; render(); };
     wireBaselineControl();
     document.getElementById('start').onclick = startSession;
   } else if (phase === 'set') {
@@ -415,15 +407,13 @@ document.querySelectorAll('#tabs button').forEach(b =>
   } else if (phase === 'feedback') {
     app.innerHTML = `<div class="toprow"><span class="muted">呢 set 完成 · ${target} 下</span>${setPill(setIndex + 1)}</div>${charSVG()}
       <h1>感覺點？</h1>
-      <div class="row"><button data-f="easy">太輕鬆</button><button data-f="right">啱啱好</button><button data-f="hard">太辛苦</button></div>
-      <div class="card muted">太輕鬆：仲做到三下以上，動作完美<br>啱啱好：好掙扎，但動作冇散<br>太辛苦：動作開始散</div>`;
+      <div class="row"><button data-f="easy">太輕鬆</button><button data-f="right">啱啱好</button><button data-f="hard">太辛苦</button></div>`;
     setChar(0);
     app.querySelectorAll('[data-f]').forEach(b => b.onclick = () => finishSet(b.dataset.f, target));
   } else if (phase === 'rest') {
     app.innerHTML = `<div class="toprow"><span class="muted">休息中，下一 set</span>${setPill(setIndex + 2)}</div>${charSVG()}
       <div class="big" id="rest">${restSec}</div>
-      <div class="card">下一 set：<b>${nextTarget} 下</b><br><span class="muted">${reason}</span></div>
-      ${lastUndoable ? '<button id="undo" style="width:100%">撳錯咗？撤銷上一個選擇</button>' : ''}`;
+        ${lastUndoable ? '<button id="undo" style="width:100%">撳錯咗？撤銷上一個選擇</button>' : ''}`;
     setChar(0);
     const undoBtn = document.getElementById('undo');
     if (undoBtn) undoBtn.onclick = undo;
@@ -445,12 +435,11 @@ document.querySelectorAll('#tabs button').forEach(b =>
     const doneTotal = session.sets.reduce((t, x) => t + x.done, 0);
     app.innerHTML = `<div class="fadein"><div class="toprow"><span class="kicker">今日完成</span>${setPill(session.sets.length)}</div>${charSVG()}
       <div class="hero center"><div class="big">${doneTotal}<small> 下</small></div>
-      <div class="muted">今日總共完成，動作冇散嗰種。</div></div>
+      </div>
       <h1>做得好。</h1></div>
-      <div class="card">${rows}<br><br><span class="muted">${reason}</span></div>
-      <button class="primary" id="home">返主頁</button>`;
+        <button class="primary" id="home">返主頁</button>`;
     setChar(0);
-    document.getElementById('home').onclick = () => { phase = 'home'; render(); };
+    document.getElementById('home').onclick = () => { phase = 'cards'; render(); };
   }
 }
 
@@ -508,13 +497,11 @@ function finishSet(feedback, done) {
   const earlyStop = done < target && done < target / 2;
   const allEasy = session.sets.length === 3 && session.sets.every(s => s.feedback === 'easy');
   if (earlyStop || failures >= 2) {
-    reason = earlyStop
-      ? '今日好早就做唔完，狀態可能唔對路。今日到此為止，休息兩至三日再嚟。'
-      : '今日已經第二次做唔完，刺激已經夠。今日到此為止，休息兩至三日再嚟。';
+    reason = '休息兩至三日';
     return endSession();
   }
   if (setIndex >= 3 || (setIndex === 2 && !allEasy)) {
-    reason = 'Program 會用呢幾次回饋修正你嘅估計能力，再決定下一次第一 set。建議休息兩至三日。';
+    reason = '休息兩至三日';
     return endSession();
   }
   const adj = nextSetAdjustment(target, done, feedback);
@@ -522,7 +509,7 @@ function finishSet(feedback, done) {
     plannedSets = 4;
     nextTarget = Math.max(1, Math.ceil(target * 0.6));
     restSec = 90;
-    reason = '頭三 set 全部太輕鬆，加第四 set 做過渡，之後摺返做三 set。';
+    reason = '加第四 set';
   } else {
     nextTarget = adj.next; restSec = adj.rest; reason = adj.reason;
   }
@@ -562,9 +549,9 @@ function infographicHTML(exId) {
   const days = Math.max(1, Math.round((mine[mine.length - 1].startedAt - mine[0].startedAt) / 86400000));
   const gap = mine.length > 1 ? (days / (mine.length - 1)).toFixed(1) : '—';
   const lo = Math.min(...points.map(p2 => p2.baseline)) - 1, hi = Math.max(...points.map(p2 => p2.baseline)) + 1;
-  const W = 320, H = 110, t0 = points[0].at, t1 = Math.max(points[points.length - 1].at, t0 + 1);
+  const W = 320, H = 128, t0 = points[0].at, t1 = Math.max(points[points.length - 1].at, t0 + 1);
   const X = at => 12 + (at - t0) / (t1 - t0) * (W - 24);
-  const Y = b => H - 14 - (b - lo) / Math.max(1, hi - lo) * (H - 34);
+  const Y = b => H - 30 - (b - lo) / Math.max(1, hi - lo) * (H - 50);
   let d = `M${X(points[0].at)},${Y(first)}`;
   points.forEach(p2 => { d += ` L${X(p2.at)},${Y(p2.baseline)}`; });
   const trained = new Set(mine.map(s2 => new Date(s2.startedAt).toDateString()));
@@ -574,24 +561,26 @@ function infographicHTML(exId) {
     dots += `<div class="dot${trained.has(day.toDateString()) ? ' on' : ''}"></div>`;
   }
   const change = current - first;
-  const insight = change > 0
-    ? `基準由 ${first} 下升到 ${current} 下。唔係某一日爆發，係 ${mine.length} 次慢慢企穩。`
-    : change < 0 ? `基準而家 ${current} 下，program 退咗一步等你企穩，唔係退步，係校準。`
-    : `基準企穩喺 ${current} 下。企穩本身就係進步嘅前半段。`;
+  const insight = change > 0 ? `+${change} 下` : change < 0 ? `${change} 下` : '企穩';
   return `<div class="hero fadein"><div class="kicker">${exerciseName(exId)} · 基準走勢</div>
     <div class="big" style="text-align:left">${first}<small> 下 → </small>${current}<small> 下</small></div>
     <div class="insight">${insight}</div>
     <svg viewBox="0 0 ${W} ${H}"><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${X(points[points.length - 1].at)}" cy="${Y(current)}" r="6" fill="var(--text)"/></svg>
+    <circle cx="${X(points[0].at)}" cy="${Y(first)}" r="5" fill="var(--accent)"/>
+    <circle cx="${X(points[points.length - 1].at)}" cy="${Y(current)}" r="6" fill="var(--text)"/>
+    <line x1="12" y1="${H - 22}" x2="${W - 12}" y2="${H - 22}" stroke="var(--border)" stroke-width="1.5"/>
+    <text x="12" y="${H - 6}" font-size="12" fill="var(--sub)">${fmtDate(points[0].at)}</text>
+    <text x="${W / 2}" y="${H - 6}" font-size="12" fill="var(--sub)" text-anchor="middle">${fmtDate((points[0].at + points[points.length - 1].at) / 2)}</text>
+    <text x="${W - 12}" y="${H - 6}" font-size="12" fill="var(--sub)" text-anchor="end">${fmtDate(points[points.length - 1].at)}</text></svg>
     <div class="stats">
       <div class="stat"><div class="n">${mine.length}</div><div class="l">次訓練</div></div>
       <div class="stat"><div class="n">${total}</div><div class="l">總下數</div></div>
       <div class="stat"><div class="n">${gap} 日</div><div class="l">平均間隔</div></div>
     </div>
     <div class="mix"><div style="width:${sets ? fb.easy / sets * 100 : 0}%;background:var(--easy)"></div><div style="width:${sets ? fb.right / sets * 100 : 0}%;background:var(--right)"></div><div style="width:${sets ? fb.hard / sets * 100 : 0}%;background:var(--hard)"></div></div>
-    <div class="muted small">${sets} set 入面，${rightPct}% 係「啱啱好」——掙扎，但動作冇散。呢個就係有效嗰個位。</div>
+    <div class="muted small">啱啱好 ${rightPct}% · 太輕鬆 ${sets ? Math.round(fb.easy / sets * 100) : 0}% · 太辛苦 ${sets ? Math.round(fb.hard / sets * 100) : 0}%</div>
     <div class="dots">${dots}</div>
-    <div class="muted small">最近五星期嘅節奏。著燈嗰日有練，休息日係圖案嘅一部分，唔係缺席。</div>
+    <div class="muted small">最近五星期</div>
     <div class="stats" style="grid-template-columns:1fr 1fr">
       <div class="stat"><div class="n">${bestSet} 下</div><div class="l">單 set 最高</div></div>
       <div class="stat"><div class="n">${bestSession} 下</div><div class="l">單次總下數最高</div></div>
@@ -611,10 +600,8 @@ function renderHistory() {
   app.innerHTML = `<h1>紀錄</h1>
     ${exercisePickerHTML()}
     ${infographicHTML(exercise)}
-    <div class="card">${exerciseName(exercise)}共 ${mine.length} 次訓練，目前基準 ${p.baseline} 下。<br>
-    <span class="muted">原始紀錄完整保存；基準係由紀錄推算出嚟，刪走一次訓練之後會重新推算。你亦可以隨時自己改基準。</span></div>
     ${baselineControlHTML(p.baseline, exercise)}
-    ${items || '<p class="muted">未有紀錄。完成第一次訓練之後，呢度會出現。</p>'}`;
+    ${items || '<p class="muted">未有紀錄</p>'}`;
   wireExercisePicker();
   wireBaselineControl();
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
@@ -628,7 +615,6 @@ function renderHistory() {
 
 function renderBackup() {
   app.innerHTML = `<h1>備份</h1>
-    <p class="muted">成個備份就係一段文字。存入備忘錄、寄俾自己，或者下載做文字檔都得。恢復嗰陣貼返入嚟就得。</p>
     <h2>匯出</h2>
     <textarea id="exportText" readonly>${encodeBackup(store.sessions, store.overrides)}</textarea>
     <div class="row" style="margin-top:10px">
@@ -637,8 +623,16 @@ function renderBackup() {
     </div>
     <h2>恢復</h2>
     <textarea id="importText" placeholder="將備份文字貼喺呢度"></textarea>
-    <div id="importMsg" class="card muted">貼上之後撳「檢查備份」，program 會先俾你睇預覽，確認先寫入。</div>
-    <button class="primary" id="check">檢查備份</button>`;
+    <div id="importMsg" class="card muted"></div>
+    <button class="primary" id="check">檢查備份</button>
+    <h2>重新嚟過</h2>
+    <button id="resetAll" style="width:100%;color:#b3402a;border-color:#e0b3a6">剷除所有資料</button>`;
+  document.getElementById('resetAll').onclick = () => {
+    if (!confirm('剷除所有資料？全部運動嘅紀錄同基準都會冇晒。')) return;
+    if (!confirm('真係剷除？冇得返轉頭。')) return;
+    store = { version: 1, sessions: [], overrides: [] };
+    saveStore(); exercise = 'pushup'; phase = 'cards'; view = 'home'; render();
+  };
   document.getElementById('copy').onclick = async () => {
     const t = document.getElementById('exportText');
     t.select();
@@ -664,8 +658,7 @@ function renderBackup() {
       const last = incoming[incoming.length - 1];
       const perEx = EXERCISE_DEFS.map(e => ({ e, n: ofExercise(incoming, e.id).length })).filter(x => x.n)
         .map(x => `${x.e.name} ${x.n} 次`).join('、');
-      msg.innerHTML = `呢份備份有 ${incoming.length} 次紀錄${perEx ? `（${perEx}）` : ''}${last ? `，去到 ${fmtDate(last.startedAt)}` : ''}。` +
-        `合併之後會新增 ${merged.added} 次，總共 ${merged.sessions.length} 次，唔會覆蓋現有紀錄。` +
+      msg.innerHTML = `${incoming.length} 次${perEx ? `（${perEx}）` : ''} · 新增 ${merged.added} 次 · 共 ${merged.sessions.length} 次` +
         `<br><button id="confirmImport" style="margin-top:10px">確認合併</button>`;
       document.getElementById('confirmImport').onclick = () => {
         store.sessions = merged.sessions; store.overrides = mergedO.overrides; saveStore();
@@ -679,13 +672,9 @@ document.addEventListener('pointerdown', e => {
   const b = e.target.closest('button');
   if (b && !b.dataset.f) sound('wood');
 });
-document.addEventListener('pointerdown', e => {
-  const b = e.target.closest('button');
-  if (b && !b.dataset.f) sound('wood');
-});
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (phase === 'set' || phase === 'rest') return; // don't leave mid-session
-  view = b.dataset.view; render();
+  view = b.dataset.view; if (view === 'home' && phase !== 'set' && phase !== 'rest' && phase !== 'feedback') phase = 'cards'; render();
 });
 render();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
