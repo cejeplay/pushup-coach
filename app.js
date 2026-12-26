@@ -3,30 +3,49 @@
    Raw facts are stored completely. Estimates and prescriptions are derived
    from those facts, so a future algorithm can replay the same history. */
 const STORAGE_KEY = 'pushupCoach.v1';
-const ALGORITHM_VERSION = 1;
+const ALGORITHM_VERSION = 2;
 const TEMPO = { down: 2, up: 2 };
-const FATIGUE = [1, 0.92, 0.85, 0.8];
+/* Expected rep drop by set index under the program's own rest scheme.
+   Later sets are prescribed fewer reps on purpose, so their feedback must
+   be read against that lower target, not against fresh capacity directly. */
+const FATIGUE_DROP = [0, 1, 2, 3];
 
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 
 function estimateCapacity(sessions) {
   let estimate = null;
   for (const session of sessions) {
-    session.sets.forEach((set, i) => {
-      let implied, weight;
-      if (set.feedback === 'easy') { implied = set.done + 3; weight = 0.25; }
-      else if (set.feedback === 'right') { implied = set.done + 1.5; weight = 0.45; }
-      else if (set.done < set.target) { implied = set.done; weight = 0.85; }
-      else { implied = set.done; weight = 0.6; }
-      const fresh = implied / (FATIGUE[i] || 0.8);
-      if (estimate === null) estimate = fresh;
-      else {
-        const delta = clamp(weight * (fresh - estimate), -2, 2);
-        estimate += delta;
-      }
-    });
+    const set = session.sets[0];
+    if (!set) continue;
+    let implied, weight;
+    if (set.feedback === 'easy') { implied = set.done + 3; weight = 0.3; }
+    else if (set.feedback === 'right') { implied = set.done + 1.5; weight = 0.35; }
+    else if (set.done < set.target) { implied = set.done; weight = 0.85; }
+    else { implied = set.done; weight = 0.6; }
+    if (estimate === null) estimate = implied;
+    else estimate += clamp(weight * (implied - estimate), -2, 2);
   }
   return estimate;
+}
+
+/* Baseline is replayed from raw history: easy first set steps up,
+   two consecutive just-right first sets at baseline step up (progressive
+   overload must be tested, not waited for), hard steps down.
+   Light days (target below baseline) never raise it. */
+function deriveBaseline(sessions) {
+  if (!sessions.length) return 5;
+  let baseline = sessions[0].sets[0] ? sessions[0].sets[0].target : 5;
+  let streak = 0;
+  for (const session of sessions) {
+    const f = session.sets[0];
+    if (!f) continue;
+    if (f.done < f.target) { baseline = clamp(Math.min(baseline, f.done - 1), 1, 15); streak = 0; }
+    else if (f.feedback === 'hard') { baseline = clamp(baseline - 1, 1, 15); streak = 0; }
+    else if (f.target < baseline) { streak = 0; }
+    else if (f.feedback === 'easy') { baseline = clamp(baseline + 1, 1, 15); streak = 0; }
+    else { streak++; if (streak >= 2) { baseline = clamp(baseline + 1, 1, 15); streak = 0; } }
+  }
+  return baseline;
 }
 
 function prescription(sessions, now = Date.now()) {
@@ -35,16 +54,12 @@ function prescription(sessions, now = Date.now()) {
       reason: '第一次係校準，由五下開始。做完之後撳三個掣其中一個，program 會慢慢學你嘅水平。' };
   }
   const capacity = estimateCapacity(sessions);
-  let baseline = clamp(Math.round(capacity - 2), 1, 15);
-  // Conservative progression: baseline rises at most 1 rep per session,
-  // measured against the highest recent first-set target. Drops are uncapped.
-  const recentFirst = Math.max(...sessions.slice(-2).map(s => s.sets[0] ? s.sets[0].target : 1));
-  baseline = Math.min(baseline, recentFirst + 1);
+  const baseline = deriveBaseline(sessions);
   const last = sessions[sessions.length - 1];
   const hours = Math.max(0, (now - last.endedAt) / 3600000);
   let factor, restText;
   if (hours < 36) { factor = 0.7; restText = '距離上次唔夠三十六小時，今日輕量啲，俾肌肉恢復'; }
-  else if (hours < 60) { factor = 0.9; restText = '休息咗大約兩日，用基準嘅九成'; }
+  else if (hours < 48) { factor = 0.9; restText = '休息咗一日幾，用基準嘅九成'; }
   else if (hours <= 96) { factor = 1; restText = '休息咗兩至四日，係理想窗口，用足基準'; }
   else if (hours <= 168) { factor = 0.95; restText = '隔咗幾日，身體有少少生疏，用基準嘅九成半'; }
   else if (hours <= 336) { factor = 0.85; restText = '隔咗一至兩個星期，先用基準嘅八成半熱返身'; }
@@ -99,7 +114,7 @@ function mergeSessions(existing, incoming) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { estimateCapacity, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions };
+  module.exports = { estimateCapacity, deriveBaseline, prescription, nextSetAdjustment, encodeBackup, decodeBackup, mergeSessions };
 }
 
 /* ---------- Browser app ---------- */
