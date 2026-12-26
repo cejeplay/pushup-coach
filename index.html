@@ -1,22 +1,68 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f766e">
-<title>掌上壓教練</title>
+<meta name="theme-color" content="#FAF7F0" id="metaThemeColor">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>OZ 運動教練</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-512.png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<div class="oz-bg" aria-hidden="true">
+  <div class="oz-grid"></div>
+  <div class="oz-orb oz-orb-1"></div>
+  <div class="oz-orb oz-orb-2"></div>
+  <div class="oz-orb oz-orb-3"></div>
+  <div class="oz-ring oz-ring-1"></div>
+  <div class="oz-ring oz-ring-2"></div>
+</div>
+
+<header id="topbar" class="topbar">
+  <div class="brand" id="brandHome" role="button" tabindex="0" aria-label="返回運動總覽">
+    <span class="oz-seal">OZ</span>
+    <strong class="brand-title">運動教練</strong>
+  </div>
+  <div class="top-actions">
+    <button type="button" id="soundToggle" class="icon-pill" aria-label="切換音效">
+      <span id="soundIcon">🔊</span>
+      <span id="soundLabel" class="pill-txt">聲效</span>
+    </button>
+    <button type="button" id="packPickerBtn" class="icon-pill" aria-label="選擇遊戲聲效包">
+      <span id="packIcon">🎮</span>
+      <span id="packLabel" class="pill-txt">招數音</span>
+    </button>
+    <button type="button" id="themeToggle" class="icon-pill" aria-label="切換日夜模式">
+      <span id="themeIcon">☀️</span>
+      <span id="themeLabel" class="pill-txt">日間</span>
+    </button>
+  </div>
+</header>
+
 <main id="app" aria-live="polite"></main>
+
 <nav id="tabs" aria-label="主要頁面">
-  <button data-view="home" class="active">訓練</button>
-  <button data-view="history">紀錄</button>
-  <button data-view="backup">備份</button>
+  <button type="button" data-view="home" class="active">
+    <span class="tab-code">01</span>
+    <span class="tab-label">訓練</span>
+  </button>
+  <button type="button" data-view="history">
+    <span class="tab-code">02</span>
+    <span class="tab-label">數據</span>
+  </button>
+  <button type="button" data-view="backup">
+    <span class="tab-code">03</span>
+    <span class="tab-label">備份</span>
+  </button>
 </nav>
+
+<div id="toastHost" class="toast-host" aria-live="assertive"></div>
+<div id="modalHost" class="modal-host" hidden></div>
+
 <script src="app.js"></script>
 </body>
 </html>
