@@ -109,7 +109,7 @@ let view = 'home';
 let store = loadStore();
 let session = null;      // current session being performed
 let phase = 'home';      // home | set | feedback | rest | done
-let setIndex = 0, target = 5, nextTarget = 5, restSec = 90, reason = '';
+let setIndex = 0, plannedSets = 3, target = 5, nextTarget = 5, restSec = 90, reason = '';
 let timer = null, startAt = 0, lastSeg = -99, audio = null, lastUndoable = null;
 
 function loadStore() {
@@ -168,6 +168,9 @@ function setChar(d) {
              : `M${cx-16} ${cy+12} Q${cx-8} ${cy+17} ${cx} ${cy+12}`);
 }
 const LABEL = { easy: '太輕鬆', right: '啱啱好', hard: '太辛苦' };
+function setPill(current) {
+  return `<div class="setpill" aria-label="第 ${current} set，共 ${plannedSets} set">${current}/${plannedSets} set</div>`;
+}
 function fmtDate(ts) {
   return new Date(ts).toLocaleString('zh-Hant', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
@@ -181,7 +184,8 @@ function render() {
   if (phase === 'home') {
     const p = prescription(store.sessions);
     target = p.target;
-    app.innerHTML = `<div class="muted">掌上壓教練</div>${charSVG()}
+    plannedSets = 3;
+    app.innerHTML = `<div class="toprow"><span class="muted">掌上壓教練</span>${setPill(1)}</div>${charSVG()}
       <div class="big">${p.target} 下</div>
       <div class="center muted">第一 set · 共三 set · 兩秒落，兩秒上</div>
       <div class="card">${p.reason}</div>
@@ -193,7 +197,7 @@ function render() {
     let blocks = '';
     for (let i = 0; i < target * 2; i++)
       blocks += `<div class="block ${i % 2 ? 'up' : 'down'}" id="b${i}">${i % 2 ? '推' : '落'}</div>`;
-    app.innerHTML = `<div class="muted">第 ${setIndex + 1} set · 目標 ${target} 下</div>${charSVG()}
+    app.innerHTML = `<div class="toprow"><span class="muted">目標 ${target} 下</span>${setPill(setIndex + 1)}</div>${charSVG()}
       <div class="big" id="rep">準備</div>
       <div class="center muted" id="phaseLabel">第一條 bar 嚟緊</div>
       <div class="lane"><div class="line"></div>${blocks}</div>
@@ -202,14 +206,14 @@ function render() {
     document.getElementById('hard').onclick = midHard;
     runLane();
   } else if (phase === 'feedback') {
-    app.innerHTML = `<div class="muted">第 ${setIndex + 1} set 完成 · ${target} 下</div>${charSVG()}
+    app.innerHTML = `<div class="toprow"><span class="muted">呢 set 完成 · ${target} 下</span>${setPill(setIndex + 1)}</div>${charSVG()}
       <h1>感覺點？</h1>
       <div class="row"><button data-f="easy">太輕鬆</button><button data-f="right">啱啱好</button><button data-f="hard">太辛苦</button></div>
       <div class="card muted">太輕鬆：仲做到三下以上，動作完美<br>啱啱好：好掙扎，但動作冇散<br>太辛苦：動作開始散</div>`;
     setChar(0);
     app.querySelectorAll('[data-f]').forEach(b => b.onclick = () => finishSet(b.dataset.f, target));
   } else if (phase === 'rest') {
-    app.innerHTML = `<div class="muted">休息中</div>${charSVG()}
+    app.innerHTML = `<div class="toprow"><span class="muted">休息中，下一 set</span>${setPill(setIndex + 2)}</div>${charSVG()}
       <div class="big" id="rest">${restSec}</div>
       <div class="card">下一 set：<b>${nextTarget} 下</b><br><span class="muted">${reason}</span></div>
       ${lastUndoable ? '<button id="undo" style="width:100%">撳錯咗？撤銷上一個選擇</button>' : ''}`;
@@ -230,7 +234,7 @@ function render() {
   } else if (phase === 'done') {
     const rows = session.sets.map((s, i) =>
       `第 ${i + 1} set：目標 ${s.target}，完成 ${s.done}，${LABEL[s.feedback]}${s.failedRep ? `（第 ${s.failedRep} 下做唔完）` : ''}`).join('<br>');
-    app.innerHTML = `<div class="muted">今日完成</div>${charSVG()}
+    app.innerHTML = `<div class="toprow"><span class="muted">今日完成</span>${setPill(session.sets.length)}</div>${charSVG()}
       <h1>做得好。</h1>
       <div class="card">${rows}<br><br><span class="muted">${reason}</span></div>
       <button class="primary" id="home">返主頁</button>`;
@@ -242,7 +246,7 @@ function render() {
 function startSession() {
   beep(660);
   const p = prescription(store.sessions);
-  target = p.target; setIndex = 0;
+  target = p.target; setIndex = 0; plannedSets = 3;
   session = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
     startedAt: Date.now(), endedAt: null, exercise: 'pushup',
     tempo: { ...TEMPO }, algorithmVersion: ALGORITHM_VERSION,
@@ -301,6 +305,7 @@ function finishSet(feedback, done) {
   }
   const adj = nextSetAdjustment(target, done, feedback);
   if (setIndex === 2 && allEasy) {
+    plannedSets = 4;
     nextTarget = Math.max(1, Math.ceil(target * 0.6));
     restSec = 90;
     reason = '頭三 set 全部太輕鬆，加第四 set 做過渡，之後摺返做三 set。';
