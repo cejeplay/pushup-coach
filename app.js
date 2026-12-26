@@ -172,14 +172,66 @@ function loadStore() {
 function saveStore() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); } catch (e) {}
 }
-function beep(freq) {
+/* Sound identity: wood, bamboo, ceramic, stone, water, breath.
+   Physically modelled in code (resonant partials, plucked string,
+   filtered noise), so no audio files and it works offline.
+   Slight random detune each time, like a real strike. */
+function ac() {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state === 'suspended') audio.resume();
+  return audio;
+}
+function sEnv(g, t, peak, d) {
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(peak, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+}
+function partial(freq, t0, d, peak) {
+  const c = ac(), o = c.createOscillator(), g = c.createGain();
+  o.frequency.value = freq * (1 + (Math.random() - 0.5) * 0.03);
+  sEnv(g, c.currentTime + t0, peak, d);
+  o.connect(g).connect(c.destination);
+  o.start(c.currentTime + t0); o.stop(c.currentTime + t0 + d + 0.05);
+}
+function sNoise(t0, d, freq, q, peak, type) {
+  const c = ac(), len = Math.floor(c.sampleRate * d);
+  const buf = c.createBuffer(1, len, c.sampleRate), ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+  const src = c.createBufferSource(); src.buffer = buf;
+  const f = c.createBiquadFilter(); f.type = type || 'bandpass';
+  f.frequency.value = freq; f.Q.value = q;
+  const g = c.createGain(); sEnv(g, c.currentTime + t0, peak, d);
+  src.connect(f).connect(g).connect(c.destination);
+  src.start(c.currentTime + t0);
+}
+function pluck(freq, t0) {
+  const c = ac(), sr = c.sampleRate, N = Math.round(sr / freq);
+  const len = Math.floor(sr * 1.4), buf = c.createBuffer(1, len, sr), ch = buf.getChannelData(0);
+  for (let i = 0; i < N; i++) ch[i] = Math.random() * 2 - 1;
+  for (let i = N; i < len; i++) ch[i] = 0.996 * 0.5 * (ch[i - N] + ch[i - N + 1]);
+  const src = c.createBufferSource(); src.buffer = buf;
+  const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 3200;
+  const g = c.createGain(); g.gain.value = 0.5;
+  src.connect(f).connect(g).connect(c.destination);
+  src.start(c.currentTime + t0);
+}
+function sound(name) {
   try {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    const o = audio.createOscillator(), g = audio.createGain();
-    o.frequency.value = freq;
-    g.gain.setValueAtTime(0.12, audio.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.18);
-    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.2);
+    if (name === 'wood') { partial(840, 0, 0.16, 0.3); partial(1320, 0, 0.09, 0.1); sNoise(0, 0.03, 2400, 1, 0.06); }
+    else if (name === 'breathDown') sNoise(0, 1.9, 480, 0.7, 0.13, 'lowpass');
+    else if (name === 'breathUp') sNoise(0, 1.9, 780, 0.7, 0.1, 'lowpass');
+    else if (name === 'easy') [523, 659, 784].forEach((f, i) => pluck(f, i * 0.11));
+    else if (name === 'right') [1, 2.76, 5.4].forEach((m, i) => partial(220 * m, 0, 2.6, 0.2 / (i + 1)));
+    else if (name === 'hard') {
+      const c = ac(), o = c.createOscillator(), g = c.createGain();
+      o.frequency.setValueAtTime(620, c.currentTime);
+      o.frequency.exponentialRampToValueAtTime(1180, c.currentTime + 0.14);
+      sEnv(g, c.currentTime, 0.2, 0.5);
+      o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + 0.6);
+    }
+    else if (name === 'bamboo') [0, 0.22].forEach(t => { partial(1180, t, 0.22, 0.22); partial(1970, t, 0.12, 0.07); sNoise(t, 0.04, 3000, 1, 0.04); });
+    else if (name === 'ceramic') [1568, 2093, 2637].forEach((f, i) => partial(f, i * 0.07, 1.4, 0.11));
+    else if (name === 'stone') { [1, 2.4, 3.9].forEach((m, i) => partial(330 * m, 0, 3, 0.18 / (i + 1))); pluck(660, 0.25); }
   } catch (e) {}
 }
 function charSVG() {
@@ -286,7 +338,11 @@ function renderExercisePlaceholder() {
 }
 function render() {
   clearInterval(timer);
-  document.querySelectorAll('#tabs button').forEach(b =>
+  document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('button');
+  if (b && !b.dataset.f) sound('wood');
+});
+document.querySelectorAll('#tabs button').forEach(b =>
     b.classList.toggle('active', b.dataset.view === view));
   if (view === 'history') return renderHistory();
   if (view === 'backup') return renderBackup();
@@ -338,9 +394,9 @@ function render() {
       left--;
       const el = document.getElementById('rest');
       if (el) el.textContent = Math.max(left, 0);
-      if (left === 5) beep(660);
+      if (left === 5) sound('bamboo');
       if (left <= 0) {
-        clearInterval(timer);
+        clearInterval(timer); sound('bamboo');
         setIndex++; target = nextTarget; phase = 'set'; render();
       }
     }, 1000);
@@ -357,8 +413,10 @@ function render() {
   }
 }
 
+let baselineBefore = null;
 function startSession() {
-  beep(660);
+  sound('wood');
+  baselineBefore = deriveBaseline(store.sessions, store.overrides, 'pushup');
   const p = prescription(store.sessions, Date.now(), store.overrides);
   target = p.target; setIndex = 0; plannedSets = 3;
   session = { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
@@ -378,7 +436,7 @@ function runLane() {
   timer = setInterval(() => {
     const t = elapsed(), total = 2 + target * 4;
     if (t >= total) {
-      clearInterval(timer); beep(880); phase = 'feedback'; render(); return;
+      clearInterval(timer); sound('ceramic'); phase = 'feedback'; render(); return;
     }
     for (let i = 0; i < target * 2; i++) {
       const el = document.getElementById('b' + i); if (!el) continue;
@@ -395,11 +453,12 @@ function runLane() {
       setChar(seg % 2 ? 1 - frac : frac);
       repEl.textContent = Math.floor(seg / 2) + 1;
       ph.textContent = seg % 2 ? '推上嚟' : '落去';
-      if (seg !== lastSeg) { lastSeg = seg; beep(seg % 2 ? 587 : 392); }
+      if (seg !== lastSeg) { lastSeg = seg; sound(seg % 2 ? 'breathUp' : 'breathDown'); }
     }
   }, 30);
 }
 function finishSet(feedback, done) {
+  sound(feedback);
   const failedRep = done < target ? done + 1 : null;
   session.sets.push({ target, done, feedback, failedRep,
     tempo: { ...TEMPO }, recordedAt: Date.now() });
@@ -445,6 +504,8 @@ function endSession() {
   store.sessions.push(session);
   store.sessions.sort((a, b) => a.startedAt - b.startedAt);
   saveStore();
+  const baselineAfter = deriveBaseline(store.sessions, store.overrides, 'pushup');
+  sound(baselineBefore !== null && baselineAfter > baselineBefore ? 'stone' : 'ceramic');
   phase = 'done'; render();
 }
 
@@ -525,6 +586,10 @@ function renderBackup() {
   };
 }
 
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('button');
+  if (b && !b.dataset.f) sound('wood');
+});
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (phase === 'set' || phase === 'rest') return; // don't leave mid-session
   view = b.dataset.view; render();
